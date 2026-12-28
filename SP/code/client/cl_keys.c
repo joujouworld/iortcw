@@ -325,13 +325,6 @@ keyname_t keynames[] =
 	{"PAD0_LEFTTRIGGER", K_PAD0_LEFTTRIGGER },
 	{"PAD0_RIGHTTRIGGER", K_PAD0_RIGHTTRIGGER },
 
-	{"PAD0_MISC1", K_PAD0_MISC1 },
-	{"PAD0_PADDLE1", K_PAD0_PADDLE1 },
-	{"PAD0_PADDLE2", K_PAD0_PADDLE2 },
-	{"PAD0_PADDLE3", K_PAD0_PADDLE3 },
-	{"PAD0_PADDLE4", K_PAD0_PADDLE4 },
-	{"PAD0_TOUCHPAD", K_PAD0_TOUCHPAD },
-
 	{NULL,0}
 };
 
@@ -2209,6 +2202,40 @@ void CL_ParseBinding( int key, qboolean down, unsigned time )
 	}
 }
 
+
+/*
+===================
+CL_PadMenuKey
+
+Map gamepad buttons to menu keys while a menu is open.
+Returns 0 when the key has no menu equivalent.
+===================
+*/
+static int CL_PadMenuKey( int key ) {
+	switch ( key ) {
+	case K_PAD0_DPAD_UP:
+	case K_PAD0_LEFTSTICK_UP:
+		return K_UPARROW;
+	case K_PAD0_DPAD_DOWN:
+	case K_PAD0_LEFTSTICK_DOWN:
+		return K_DOWNARROW;
+	case K_PAD0_DPAD_LEFT:
+	case K_PAD0_LEFTSTICK_LEFT:
+		return K_LEFTARROW;
+	case K_PAD0_DPAD_RIGHT:
+	case K_PAD0_LEFTSTICK_RIGHT:
+		return K_RIGHTARROW;
+	case K_PAD0_A:
+		return K_ENTER;
+	case K_PAD0_B:
+	case K_PAD0_BACK:
+	case K_PAD0_START:
+		return K_ESCAPE;
+	default:
+		return 0;
+	}
+}
+
 /*
 ===================
 CL_KeyDownEvent
@@ -2224,6 +2251,19 @@ void CL_KeyDownEvent( int key, unsigned time )
 	keys[key].repeats++;
 	if( keys[key].repeats == 1 )
 		anykeydown++;
+
+	// gamepad menu navigation
+	if ( Key_GetCatcher( ) & KEYCATCH_UI ) {
+		int menuKey = CL_PadMenuKey( key );
+		if ( menuKey == K_ESCAPE ) {
+			key = K_ESCAPE;
+		} else if ( menuKey ) {
+			if ( uivm ) {
+				VM_Call( uivm, UI_KEY_EVENT, menuKey, qtrue );
+			}
+			return;
+		}
+	}
 
 	if( keys[K_ALT].down && key == K_ENTER )
 	{
@@ -2334,7 +2374,7 @@ void CL_KeyDownEvent( int key, unsigned time )
 			// any key gets out of clipboard
 			key = K_ESCAPE;
 		} else if ( activeMenu == UIMENU_PREGAME ) {
-			if ( key != K_MOUSE1 ) {
+			if ( key != K_MOUSE1 && key != K_ENTER ) {
 				return; // eat all keys except mouse click
 			}
 		} else {
@@ -2394,7 +2434,8 @@ void CL_KeyUpEvent( int key, unsigned time )
 	CL_ParseBinding( key, qfalse, time );
 
 	if ( Key_GetCatcher( ) & KEYCATCH_UI && uivm ) {
-		VM_Call( uivm, UI_KEY_EVENT, key, qfalse );
+		int menuKey = CL_PadMenuKey( key );
+		VM_Call( uivm, UI_KEY_EVENT, menuKey ? menuKey : key, qfalse );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_CGAME && cgvm ) {
 		VM_Call( cgvm, CG_KEY_EVENT, key, qfalse );
 	}

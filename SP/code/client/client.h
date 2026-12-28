@@ -438,6 +438,12 @@ extern	cvar_t	*j_yaw_axis;
 extern	cvar_t	*j_forward_axis;
 extern	cvar_t	*j_side_axis;
 extern	cvar_t	*j_up_axis;
+extern	cvar_t	*cl_aimAssist;
+extern	cvar_t	*cl_aimAssistSlow;
+extern	cvar_t	*cl_aimAssistMagnet;
+extern	cvar_t	*cl_aimAssistAngle;
+extern	cvar_t	*cl_adsHeld;
+extern	cvar_t	*cl_aimAssistDebug;
 
 extern cvar_t  *cl_timedemo;
 extern	cvar_t	*cl_aviFrameRate;

@@ -2352,6 +2352,7 @@ static void CG_DrawCrosshair( void ) {
 	int weapnum;                // DHM - Nerve
 	vec4_t hcolor = {1, 1, 1, 1};
 	qboolean friendInSights = qfalse;
+	qboolean enemyInSights = qfalse;
 
 	if ( cg.renderingThirdPerson ) {
 		return;
@@ -2380,6 +2381,9 @@ static void CG_DrawCrosshair( void ) {
 	}
 
 	friendInSights = (qboolean)( cg.snap->ps.serverCursorHint == HINT_PLYR_FRIEND );  //----(SA)	added
+
+	// red crosshair when an enemy is in the sights
+	enemyInSights = (qboolean)( cg.snap->ps.serverCursorHint == HINT_PLYR_ENEMY );
 
 	// DHM - Nerve :: show reticle in limbo and spectator
 	if ( cgs.gametype >= GT_WOLF && ( ( cg.snap->ps.pm_flags & PMF_FOLLOW ) || cg.demoPlayback ) ) {
@@ -2477,8 +2481,14 @@ static void CG_DrawCrosshair( void ) {
 		return;
 	}
 
-	// set color based on health
-	if ( cg_crosshairHealth.integer ) {
+	// set color based on health, red when an enemy is in the sights
+	if ( enemyInSights ) {
+		hcolor[0] = 1.0f;
+		hcolor[1] = 0.0f;
+		hcolor[2] = 0.0f;
+		hcolor[3] = 1.0f;
+		trap_R_SetColor( hcolor );
+	} else if ( cg_crosshairHealth.integer ) {
 		CG_ColorForHealth( hcolor );
 		trap_R_SetColor( hcolor );
 	} else {

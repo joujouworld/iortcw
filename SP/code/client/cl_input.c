@@ -431,6 +431,161 @@ void CL_JoystickEvent( int axis, int value, int time ) {
 	cl.joystickAxis[axis] = value;
 }
 
+
+/*
+=================
+CL_AimAssist
+
+Controller aim assist for single player:
+- slowdown: look speed drops while the crosshair is near an enemy
+- magnetism: while the stick is deflected, the view is pulled
+  gently toward the nearest visible enemy inside the assist cone
+=================
+*/
+#define AIMASSIST_EF_DEAD 0x00000001
+
+static void CL_AimAssist( float *yawDelta, float *pitchDelta, float anglespeed ) {
+	vec3_t eye, viewDir, toEnemy, aimPoint;
+	float bestAngle, bestYawDiff, bestPitchDiff;
+	float cone, dist, angle, yawDiff, pitchDiff;
+	float targetYaw, targetPitch;
+	qboolean ltHeld;
+	float strength;
+	static qboolean ltWasHeld;
+	int enemiesFound = 0;
+	int aiCount = 0;
+	float nearestAngle = 999.0f;
+	int i;
+
+	if ( !cl_aimAssist || !cl_aimAssist->integer ) {
+		return;
+	}
+	if ( clc.state != CA_ACTIVE || !cl.snap.valid ) {
+		return;
+	}
+
+	// weak assist normally, strong assist while LT is held (ADS style)
+	ltHeld = keys[K_PAD0_LEFTTRIGGER].down;
+	strength = ltHeld ? 1.0f : 0.25f;
+
+	cone = cl_aimAssistAngle->value * ( ltHeld ? 2.0f : 1.0f );
+	if ( cone <= 0.0f ) {
+		return;
+	}
+
+	VectorCopy( cl.snap.ps.origin, eye );
+	eye[2] += cl.snap.ps.viewheight;
+	AngleVectors( cl.snap.ps.viewangles, viewDir, NULL, NULL );
+
+	bestAngle = cone;
+	bestYawDiff = 0.0f;
+	bestPitchDiff = 0.0f;
+
+	for ( i = 0; i < cl.snap.numEntities; i++ ) {
+		entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
+		trace_t tr;
+
+		if ( !es->aiChar ) {
+			continue;
+		}
+		if ( es->teamNum == cl.snap.ps.teamNum ) {
+			continue;
+		}
+		if ( es->eFlags & AIMASSIST_EF_DEAD ) {
+			continue;
+		}
+		aiCount++;
+
+		VectorCopy( es->pos.trBase, aimPoint );
+		aimPoint[2] += 32.0f;
+		VectorSubtract( aimPoint, eye, toEnemy );
+		dist = VectorLength( toEnemy );
+		if ( dist < 1.0f || dist > 3000.0f ) {
+			continue;
+		}
+		VectorScale( toEnemy, 1.0f / dist, toEnemy );
+
+		angle = RAD2DEG( acos( Com_Clamp( -1.0f, 1.0f, DotProduct( viewDir, toEnemy ) ) ) );
+		if ( angle < nearestAngle ) {
+			nearestAngle = angle;
+		}
+		if ( angle >= bestAngle ) {
+			continue;
+		}
+
+		// line of sight against world geometry
+		CM_BoxTrace( &tr, eye, aimPoint, NULL, NULL, 0, CONTENTS_SOLID, qfalse );
+		if ( tr.fraction < 1.0f ) {
+			continue;
+		}
+
+		targetYaw = RAD2DEG( atan2( toEnemy[1], toEnemy[0] ) );
+		targetPitch = RAD2DEG( atan2( -toEnemy[2], sqrt( toEnemy[0] * toEnemy[0] + toEnemy[1] * toEnemy[1] ) ) );
+		yawDiff = AngleSubtract( targetYaw, cl.snap.ps.viewangles[YAW] );
+		pitchDiff = AngleSubtract( targetPitch, cl.snap.ps.viewangles[PITCH] );
+
+		enemiesFound++;
+		bestAngle = angle;
+		bestYawDiff = yawDiff;
+		bestPitchDiff = pitchDiff;
+	}
+
+	if ( bestAngle >= cone ) {
+		if ( cl_aimAssistDebug && cl_aimAssistDebug->integer ) {
+			static int lastPrint;
+			if ( cls.realtime - lastPrint > 500 ) {
+				lastPrint = cls.realtime;
+				Com_Printf( "aimassist: entities=%d ai=%d nearest=%.1f cone=%.1f lt=%d\n",
+					cl.snap.numEntities, aiCount, nearestAngle, cone, ltHeld );
+			}
+		}
+		ltWasHeld = ltHeld;
+		return;
+	}
+
+	// slowdown: strongest at the center of the cone
+	{
+		float t = 1.0f - ( bestAngle / cone );	// 0 at edge, 1 at center
+		float slow = cl_aimAssistSlow->value;
+		float scale;
+
+		if ( slow < 0.0f ) slow = 0.0f;
+		if ( slow > 1.0f ) slow = 1.0f;
+		scale = 1.0f - t * strength * ( 1.0f - slow );
+		*yawDelta *= scale;
+		*pitchDelta *= scale;
+	}
+
+	// magnetism: pull a fraction of the remaining angle each frame
+	{
+		float magnet = cl_aimAssistMagnet->value * strength;
+		float frameScale = anglespeed / 0.016f;	// ~1 at 60fps
+
+		if ( magnet > 0.0f && ( ltHeld || *yawDelta != 0.0f || *pitchDelta != 0.0f ) ) {
+			// while LT is held, keep tracking a moving enemy
+			float rate = ltHeld ? 0.10f : 0.15f;
+			*yawDelta += bestYawDiff * magnet * rate * frameScale;
+			*pitchDelta += bestPitchDiff * magnet * rate * frameScale;
+		}
+	}
+
+	// snap assist: on LT press, rotate most of the way to the enemy
+	if ( ltHeld && !ltWasHeld ) {
+		*yawDelta += bestYawDiff * 0.8f;
+		*pitchDelta += bestPitchDiff * 0.8f;
+	}
+	ltWasHeld = ltHeld;
+
+	if ( cl_aimAssistDebug && cl_aimAssistDebug->integer ) {
+		static int lastPrint;
+		if ( cls.realtime - lastPrint > 500 ) {
+			lastPrint = cls.realtime;
+			Com_Printf( "aimassist: entities=%d enemies=%d bestAngle=%.1f yawDiff=%.1f pitchDiff=%.1f lt=%d\n",
+				cl.snap.numEntities, enemiesFound, bestAngle, bestYawDiff, bestPitchDiff, ltHeld );
+		}
+	}
+}
+
 /*
 =================
 CL_JoystickMove
@@ -455,22 +610,30 @@ void CL_JoystickMove( usercmd_t *cmd ) {
 		anglespeed = 0.001 * cls.frametime;
 	}
 
+	{
+		float yawDelta = anglespeed * ( !kb[KB_STRAFE].active ? yaw : right );
+		float pitchDelta = anglespeed * ( kb[KB_MLOOK].active ? forward : pitch );
+
+		CL_AimAssist( &yawDelta, &pitchDelta, anglespeed );
+		cl.viewangles[YAW] += yawDelta;
+		cl.viewangles[PITCH] += pitchDelta;
+	}
 	if ( !kb[KB_STRAFE].active ) {
-		cl.viewangles[YAW] += anglespeed * yaw;
 		cmd->rightmove = ClampChar( cmd->rightmove + (int)right );
 	} else {
-		cl.viewangles[YAW] += anglespeed * right;
 		cmd->rightmove = ClampChar( cmd->rightmove + (int)yaw );
 	}
 	if ( kb[KB_MLOOK].active ) {
-		cl.viewangles[PITCH] += anglespeed * forward;
 		cmd->forwardmove = ClampChar( cmd->forwardmove + (int)pitch );
 	} else {
-		cl.viewangles[PITCH] += anglespeed * pitch;
 		cmd->forwardmove = ClampChar( cmd->forwardmove + (int)forward );
 	}
 
 	cmd->upmove = ClampChar( cmd->upmove + (int)up );
+
+	if ( cl_adsHeld ) {
+		Cvar_SetValue( "cl_adsHeld", keys[K_PAD0_LEFTTRIGGER].down ? 1 : 0 );
+	}
 }
 
 /*

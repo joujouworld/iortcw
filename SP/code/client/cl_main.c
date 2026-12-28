@@ -111,6 +111,12 @@ cvar_t	*j_yaw_axis;
 cvar_t	*j_forward_axis;
 cvar_t	*j_side_axis;
 cvar_t	*j_up_axis;
+cvar_t	*cl_aimAssist;
+cvar_t	*cl_aimAssistSlow;
+cvar_t	*cl_aimAssistMagnet;
+cvar_t	*cl_aimAssistAngle;
+cvar_t	*cl_adsHeld;
+cvar_t	*cl_aimAssistDebug;
 
 cvar_t  *cl_activeAction;
 
@@ -3247,10 +3253,8 @@ static __attribute__ ((format (printf, 2, 3))) void QDECL CL_RefPrintf( int prin
 		Com_Printf( "%s", msg );
 	} else if ( print_level == PRINT_WARNING ) {
 		Com_Printf( S_COLOR_YELLOW "%s", msg );		// yellow
-	} else if ( print_level == PRINT_ERROR ) {
-		Com_Printf (S_COLOR_RED "%s", msg);		// red
 	} else if ( print_level == PRINT_DEVELOPER ) {
-		Com_DPrintf( S_COLOR_RED "%s", msg );		// red - developer only
+		Com_DPrintf( S_COLOR_RED "%s", msg );		// red
 	}
 }
 
@@ -3736,6 +3740,13 @@ void CL_Init( void ) {
 	j_forward_axis = Cvar_Get ("j_forward_axis", "1", CVAR_ARCHIVE);
 	j_side_axis =    Cvar_Get ("j_side_axis",    "0", CVAR_ARCHIVE);
 	j_up_axis =      Cvar_Get ("j_up_axis",      "4", CVAR_ARCHIVE);
+
+	cl_aimAssist =       Cvar_Get ("cl_aimAssist",       "1",    CVAR_ARCHIVE);
+	cl_aimAssistSlow =   Cvar_Get ("cl_aimAssistSlow",   "0.3",  CVAR_ARCHIVE);
+	cl_aimAssistMagnet = Cvar_Get ("cl_aimAssistMagnet", "0.6", CVAR_ARCHIVE);
+	cl_aimAssistAngle =  Cvar_Get ("cl_aimAssistAngle",  "12",   CVAR_ARCHIVE);
+	cl_adsHeld =         Cvar_Get ("cl_adsHeld",         "0",    CVAR_TEMP);
+	cl_aimAssistDebug =  Cvar_Get ("cl_aimAssistDebug",  "0",    CVAR_TEMP);
 
 	Cvar_CheckRange(j_pitch_axis, 0, MAX_JOYSTICK_AXIS-1, qtrue);
 	Cvar_CheckRange(j_yaw_axis, 0, MAX_JOYSTICK_AXIS-1, qtrue);

@@ -783,6 +783,39 @@ Fixed fov at intermissions, otherwise account for fov variable and zooms.
 #define WAVE_AMPLITUDE  1
 #define WAVE_FREQUENCY  0.4
 
+
+/*
+====================
+CG_AdsFrac
+
+0 = hip fire, 1 = aiming down sights (LT held).
+Smoothly transitions between the two.
+====================
+*/
+static float cg_adsFracValue;
+static int cg_adsLastTime;
+
+float CG_AdsFrac( void ) {
+	float target = cl_adsHeld.integer ? 1.0f : 0.0f;
+	int now = cg.time;
+	float step;
+
+	if ( cg_adsLastTime == 0 || now < cg_adsLastTime ) {
+		cg_adsLastTime = now;
+	}
+	step = ( now - cg_adsLastTime ) / 150.0f;	// 150ms transition
+	cg_adsLastTime = now;
+
+	if ( cg_adsFracValue < target ) {
+		cg_adsFracValue += step;
+		if ( cg_adsFracValue > target ) cg_adsFracValue = target;
+	} else if ( cg_adsFracValue > target ) {
+		cg_adsFracValue -= step;
+		if ( cg_adsFracValue < target ) cg_adsFracValue = target;
+	}
+	return cg_adsFracValue;
+}
+
 static int CG_CalcFov( void ) {
 	static float lastfov = 90;      // for transitions back from zoomed in modes
 	float x;
@@ -874,6 +907,14 @@ static int CG_CalcFov( void ) {
 
 	if ( cg.snap->ps.persistant[PERS_HWEAPON_USE] ) {
 		fov_x = 55;
+	}
+
+	// ADS: narrow the fov while LT is held
+	{
+		float ads = CG_AdsFrac();
+		if ( ads > 0.0f && !cg.zoomedBinoc && !cg.zoomval ) {
+			fov_x = fov_x + ads * ( cg_adsFov.value - fov_x );
+		}
 	}
 
 	if ( cg_fixedAspect.integer ) {
@@ -1544,7 +1585,8 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 	DEBUGTIME
 
 	// decide on third person view
-	cg.renderingThirdPerson = cg_thirdPerson.integer /*|| (cg.snap->ps.stats[STAT_HEALTH] <= 0)*/;
+	cg.renderingThirdPerson = cg.snap->ps.persistant[PERS_TEAM] != TEAM_SPECTATOR
+							&& ( cg_thirdPerson.integer || ( cg.snap->ps.stats[STAT_HEALTH] <= 0 ) );
 
 	// build cg.refdef
 	inwater = CG_CalcViewValues();
