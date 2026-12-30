@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "ui_local.h"
+#include "../jp_text.h"
 
 uiInfo_t uiInfo;
 
@@ -318,6 +319,11 @@ int Text_Width( const char *text, int font, float scale, int limit ) {
 			if ( Q_IsColorString( s ) ) {
 				s += 2;
 				continue;
+			} else if ( (unsigned char)*s >= 0xC0 ) {
+				int bytes; JP_DecodeUtf8( s, &bytes );
+				out += fnt->glyphs['M'].pitch;
+				s += bytes;
+				count += bytes;
 			} else {
 				glyph = &fnt->glyphs[*s & 255];
 				out += glyph->xSkip;
@@ -425,6 +431,28 @@ void Text_Paint( float x, float y, int font, float scale, vec4_t color, const ch
 				trap_R_SetColor( newColor );
 				s += 2;
 				continue;
+			} else if ( (unsigned char)*s >= 0xC0 ) {
+				int bytes, idx;
+				float jpSize = fnt->glyphs['M'].pitch;
+				static qhandle_t jpShader = 0;
+				if ( !jpShader ) jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" );
+				idx = JP_GlyphIndex( JP_DecodeUtf8( s, &bytes ) );
+				if ( idx >= 0 ) {
+					float cs = 48.0f / 2048.0f;
+					float u0 = ( idx % 42 ) * cs, v0 = ( idx / 42 ) * cs;
+					if ( style == ITEM_TEXTSTYLE_SHADOWED || style == ITEM_TEXTSTYLE_SHADOWEDMORE ) {
+						int ofs = style == ITEM_TEXTSTYLE_SHADOWED ? 1 : 2;
+						colorBlack[3] = newColor[3];
+						trap_R_SetColor( colorBlack );
+						Text_PaintChar( x + ofs, y - jpSize * 0.78f * useScale + ofs, jpSize, jpSize, font, useScale, u0, v0, u0 + cs, v0 + cs, jpShader );
+						colorBlack[3] = 1.0;
+						trap_R_SetColor( newColor );
+					}
+					Text_PaintChar( x, y - jpSize * 0.78f * useScale, jpSize, jpSize, font, useScale, u0, v0, u0 + cs, v0 + cs, jpShader );
+				}
+				x += ( jpSize * useScale ) + adjust;
+				s += bytes;
+				count += bytes;
 			} else {
 				float yadj = useScale * glyph->top;
 				if ( style == ITEM_TEXTSTYLE_SHADOWED || style == ITEM_TEXTSTYLE_SHADOWEDMORE ) {
@@ -4690,7 +4718,8 @@ static void UI_RunMenuScript( char **args ) {
 			trap_Cvar_Set( "cdkey2", "" );
 			trap_Cvar_Set( "cdkey3", "" );
 			trap_Cvar_Set( "cdkey4", "" );
-			if ( strlen( buff ) == CDKEY_LEN ) {
+			trap_Cvar_Set( "cdkeychecksum", "" );
+			if ( buff[0] != 32 && strlen( buff ) == CDKEY_LEN ) {
 				Q_strncpyz( out, buff, 5 );
 				trap_Cvar_Set( "cdkey1", out );
 				Q_strncpyz( out, buff + 4, 5 );
@@ -5464,10 +5493,9 @@ UI_GetServerStatusInfo
 ==================
 */
 static int UI_GetServerStatusInfo( const char *serverAddress, serverStatusInfo_t *info ) {
-	char *p, *score, *ping, *name, *p_val = NULL, *p_name = NULL;
-	menuDef_t *menu, *menu2; // we use the URL buttons in several menus
+//#ifdef MISSIONPACK			// NERVE - SMF - enabled for multiplayer
+	char *p, *score, *ping, *name;
 	int i, len;
-	char buff[1024];
 
 	if (info) {
 		memset(info, 0, sizeof(*info));
@@ -5484,16 +5512,8 @@ static int UI_GetServerStatusInfo( const char *serverAddress, serverStatusInfo_t
 		return qfalse;
 	}
 
-	if ( uiInfo.serverStatus.currentServer >= 0 && uiInfo.serverStatus.currentServer < uiInfo.serverStatus.numDisplayServers ) {
-		trap_LAN_GetServerAddressString(UI_SourceForLAN(), uiInfo.serverStatus.displayServers[uiInfo.serverStatus.currentServer], buff, 1024);
-	}
-
-	if ( trap_LAN_ServerStatus( buff, info->text, sizeof( info->text ) ) ) {
-
-		menu = Menus_FindByName( "serverinfo_popmenu" );
-		menu2 = Menus_FindByName( "error_popmenu_diagnose" );
-
-		Q_strncpyz( info->address, buff, sizeof( info->address ) );
+	if ( trap_LAN_ServerStatus( serverAddress, info->text, sizeof( info->text ) ) ) {
+		Q_strncpyz( info->address, serverAddress, sizeof( info->address ) );
 		p = info->text;
 		info->numLines = 0;
 		info->lines[info->numLines][0] = "Address";
@@ -5501,9 +5521,6 @@ static int UI_GetServerStatusInfo( const char *serverAddress, serverStatusInfo_t
 		info->lines[info->numLines][2] = "";
 		info->lines[info->numLines][3] = info->address;
 		info->numLines++;
-		// cleanup of the URL cvars
-		trap_Cvar_Set( "ui_URL", "" );
-		trap_Cvar_Set( "ui_modURL", "" );
 		// get the cvars
 		while ( p && *p ) {
 			p = strchr( p, '\\' );
@@ -5511,29 +5528,9 @@ static int UI_GetServerStatusInfo( const char *serverAddress, serverStatusInfo_t
 				break;
 			}
 			*p++ = '\0';
-			if ( p_name ) {
-				if ( !strcmp( p_name, "URL" ) ) {
-					trap_Cvar_Set( "ui_URL", p_val );
-					if ( menu ) {
-						Menu_ShowItemByName( menu, "serverURL", qtrue );
-					}
-					if ( menu2 ) {
-						Menu_ShowItemByName( menu2, "serverURL", qtrue );
-					}
-				} else if ( !strcmp( p_name, "mod_url" ) )        {
-					trap_Cvar_Set( "ui_modURL", p_val );
-					if ( menu ) {
-						Menu_ShowItemByName( menu, "modURL", qtrue );
-					}
-					if ( menu2 ) {
-						Menu_ShowItemByName( menu2, "modURL", qtrue );
-					}
-				}
-			}
 			if ( *p == '\\' ) {
 				break;
 			}
-			p_name = p;
 			info->lines[info->numLines][0] = p;
 			info->lines[info->numLines][1] = "";
 			info->lines[info->numLines][2] = "";
@@ -5542,7 +5539,6 @@ static int UI_GetServerStatusInfo( const char *serverAddress, serverStatusInfo_t
 				break;
 			}
 			*p++ = '\0';
-			p_val = p;
 			info->lines[info->numLines][3] = p;
 
 			info->numLines++;
@@ -5606,6 +5602,7 @@ static int UI_GetServerStatusInfo( const char *serverAddress, serverStatusInfo_t
 		UI_SortServerStatusInfo( info );
 		return qtrue;
 	}
+	//#endif	// #ifdef MISSIONPACK
 	return qfalse;
 }
 

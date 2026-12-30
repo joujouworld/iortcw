@@ -28,6 +28,7 @@ If you have questions concerning this license or the applicable additional terms
 
 // cg_drawtools.c -- helper functions called by cg_draw, cg_scoreboard, cg_info, etc
 #include "cg_local.h"
+#include "../jp_text.h"
 
 static screenPlacement_e cg_horizontalPlacement = PLACE_CENTER;
 static screenPlacement_e cg_verticalPlacement = PLACE_CENTER;
@@ -321,6 +322,19 @@ void CG_DrawPic( float x, float y, float width, float height, qhandle_t hShader 
 
 
 
+
+static void CG_DrawJPChar( int x, int y, int width, int height, int code ) {
+	static qhandle_t jpShader = 0;
+	int idx = JP_GlyphIndex( code );
+	float ax = x, ay = y, aw = width * 2, ah = height;
+	float cs = 48.0f / 2048.0f, u0, v0;
+	if ( idx < 0 ) return;
+	if ( !jpShader ) jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" );
+	CG_AdjustFrom640( &ax, &ay, &aw, &ah );
+	u0 = ( idx % 42 ) * cs; v0 = ( idx / 42 ) * cs;
+	trap_R_DrawStretchPic( ax, ay, aw, ah, u0, v0, u0 + cs, v0 + cs, jpShader );
+}
+
 /*
 ===============
 CG_DrawChar
@@ -432,10 +446,10 @@ void CG_DrawStringExt( int x, int y, const char *string, const float *setColor,
 				s += 2;
 				continue;
 			}
-			CG_DrawChar( xx + 2, y + 2, charWidth, charHeight, *s );
+			{ int len, code = JP_DecodeUtf8( s, &len );
+			  if ( len > 1 ) { CG_DrawJPChar( xx + 2, y + 2, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+			  else { CG_DrawChar( xx + 2, y + 2, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 			cnt++;
-			xx += charWidth;
-			s++;
 		}
 	}
 
@@ -454,10 +468,10 @@ void CG_DrawStringExt( int x, int y, const char *string, const float *setColor,
 			s += 2;
 			continue;
 		}
-		CG_DrawChar( xx, y, charWidth, charHeight, *s );
-		xx += charWidth;
+		{ int len, code = JP_DecodeUtf8( s, &len );
+		  if ( len > 1 ) { CG_DrawJPChar( xx, y, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+		  else { CG_DrawChar( xx, y, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 		cnt++;
-		s++;
 	}
 	trap_R_SetColor( NULL );
 }
@@ -495,10 +509,10 @@ void CG_DrawStringExt2( int x, int y, const char *string, const float *setColor,
 				s += 2;
 				continue;
 			}
-			CG_DrawChar2( xx + 2, y + 2, charWidth, charHeight, *s );
+			{ int len, code = JP_DecodeUtf8( s, &len );
+			  if ( len > 1 ) { CG_DrawJPChar( xx + 2, y + 2, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+			  else { CG_DrawChar2( xx + 2, y + 2, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 			cnt++;
-			xx += charWidth;
-			s++;
 		}
 	}
 
@@ -517,10 +531,10 @@ void CG_DrawStringExt2( int x, int y, const char *string, const float *setColor,
 			s += 2;
 			continue;
 		}
-		CG_DrawChar2( xx, y, charWidth, charHeight, *s );
-		xx += charWidth;
+		{ int len, code = JP_DecodeUtf8( s, &len );
+		  if ( len > 1 ) { CG_DrawJPChar( xx, y, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+		  else { CG_DrawChar2( xx, y, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 		cnt++;
-		s++;
 	}
 	trap_R_SetColor( NULL );
 }
@@ -568,10 +582,10 @@ void CG_DrawStringExt3( int x, int y, const char *string, const float *setColor,
 				s += 2;
 				continue;
 			}
-			CG_DrawChar2( xx + 2, y + 2, charWidth, charHeight, *s );
+			{ int len, code = JP_DecodeUtf8( s, &len );
+			  if ( len > 1 ) { CG_DrawJPChar( xx + 2, y + 2, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+			  else { CG_DrawChar2( xx + 2, y + 2, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 			cnt++;
-			xx += charWidth;
-			s++;
 		}
 	}
 
@@ -590,10 +604,10 @@ void CG_DrawStringExt3( int x, int y, const char *string, const float *setColor,
 			s += 2;
 			continue;
 		}
-		CG_DrawChar2( xx, y, charWidth, charHeight, *s );
-		xx += charWidth;
+		{ int len, code = JP_DecodeUtf8( s, &len );
+		  if ( len > 1 ) { CG_DrawJPChar( xx, y, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+		  else { CG_DrawChar2( xx, y, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 		cnt++;
-		s++;
 	}
 	trap_R_SetColor( NULL );
 }
@@ -631,10 +645,10 @@ Coordinates are at 640 by 480 virtual resolution
 				s += 2;
 				continue;
 			}
-			CG_DrawChar2( xx + 2, y + 2, charWidth, charHeight, *s );
+			{ int len, code = JP_DecodeUtf8( s, &len );
+			  if ( len > 1 ) { CG_DrawJPChar( xx + 2, y + 2, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+			  else { CG_DrawChar2( xx + 2, y + 2, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 			cnt++;
-			xx += charWidth;
-			s++;
 		}
 	}
 
@@ -653,10 +667,10 @@ Coordinates are at 640 by 480 virtual resolution
 			s += 2;
 			continue;
 		}
-		CG_DrawChar2( xx, y, charWidth, charHeight, *s );
-		xx += charWidth;
+		{ int len, code = JP_DecodeUtf8( s, &len );
+		  if ( len > 1 ) { CG_DrawJPChar( xx, y, charWidth, charHeight, code ); xx += charWidth * 2; s += len; }
+		  else { CG_DrawChar2( xx, y, charWidth, charHeight, *s ); xx += charWidth; s++; } }
 		cnt++;
-		s++;
 	}
 	trap_R_SetColor( NULL );
 }*/
@@ -717,8 +731,9 @@ int CG_DrawStrlen( const char *str ) {
 		if ( Q_IsColorString( s ) ) {
 			s += 2;
 		} else {
-			count++;
-			s++;
+			int len, code = JP_DecodeUtf8( s, &len );
+			count += ( len > 1 ) ? 2 : 1;
+			s += len;
 		}
 	}
 

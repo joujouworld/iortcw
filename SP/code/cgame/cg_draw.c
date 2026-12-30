@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 // active (after loading) gameplay
 
 #include "cg_local.h"
+#include "../jp_text.h"
 #include "../ui/ui_shared.h"
 
 //----(SA) added to make it easier to raise/lower our statsubar by only changing one thing
@@ -86,6 +87,11 @@ int CG_Text_Width( const char *text, int font, float scale, int limit ) {
 			if ( Q_IsColorString( s ) ) {
 				s += 2;
 				continue;
+			} else if ( (unsigned char)*s >= 0xC0 ) {
+				int bytes; JP_DecodeUtf8( s, &bytes );
+				out += fnt->glyphs['M'].pitch;
+				s += bytes;
+				count += bytes;
 			} else {
 				glyph = &fnt->glyphs[*s & 255];
 				out += glyph->xSkip;
@@ -196,6 +202,28 @@ void CG_Text_Paint( float x, float y, int font, float scale, vec4_t color, const
 				trap_R_SetColor( newColor );
 				s += 2;
 				continue;
+			} else if ( (unsigned char)*s >= 0xC0 ) {
+				int bytes, idx;
+				float jpSize = fnt->glyphs['M'].pitch;
+				static qhandle_t jpShader = 0;
+				if ( !jpShader ) jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" );
+				idx = JP_GlyphIndex( JP_DecodeUtf8( s, &bytes ) );
+				if ( idx >= 0 ) {
+					float cs = 48.0f / 2048.0f;
+					float u0 = ( idx % 42 ) * cs, v0 = ( idx / 42 ) * cs;
+					if ( style == ITEM_TEXTSTYLE_SHADOWED || style == ITEM_TEXTSTYLE_SHADOWEDMORE ) {
+						int ofs = style == ITEM_TEXTSTYLE_SHADOWED ? 1 : 2;
+						colorBlack[3] = newColor[3];
+						trap_R_SetColor( colorBlack );
+						CG_Text_PaintChar( x + ofs, y - jpSize * 0.78f * useScale + ofs, jpSize, jpSize, useScale, u0, v0, u0 + cs, v0 + cs, jpShader );
+						colorBlack[3] = 1.0;
+						trap_R_SetColor( newColor );
+					}
+					CG_Text_PaintChar( x, y - jpSize * 0.78f * useScale, jpSize, jpSize, useScale, u0, v0, u0 + cs, v0 + cs, jpShader );
+				}
+				x += ( jpSize * useScale ) + adjust;
+				s += bytes;
+				count += bytes;
 			} else {
 				float yadj = useScale * glyph->top;
 				if ( style == ITEM_TEXTSTYLE_SHADOWED || style == ITEM_TEXTSTYLE_SHADOWEDMORE ) {
@@ -2384,6 +2412,31 @@ static void CG_DrawCrosshair( void ) {
 
 	// red crosshair when an enemy is in the sights
 	enemyInSights = (qboolean)( cg.snap->ps.serverCursorHint == HINT_PLYR_ENEMY );
+	if ( !enemyInSights ) {
+		int i;
+		for ( i = 0; i < MAX_GENTITIES; i++ ) {
+			centity_t *cent = &cg_entities[i];
+			vec3_t dir, target;
+			float dist, dot;
+			trace_t tr;
+			if ( !cent->currentValid || !cent->currentState.aiChar ) continue;
+			if ( cent->currentState.teamNum == cg.snap->ps.teamNum ) continue;
+			if ( cent->currentState.eFlags & EF_DEAD ) continue;
+			VectorCopy( cent->lerpOrigin, target );
+			target[2] += 48;
+			VectorSubtract( target, cg.refdef.vieworg, dir );
+			dist = VectorNormalize( dir );
+			if ( dist > 4000 ) continue;
+			dot = DotProduct( dir, cg.refdef.viewaxis[0] );
+			if ( dot < 0.9976f ) continue; // within about 3 degrees
+			CG_Trace( &tr, cg.refdef.vieworg, NULL, NULL, target, cg.snap->ps.clientNum, MASK_SHOT );
+			if ( tr.entityNum == i || tr.fraction > 0.8f ) { enemyInSights = qtrue; break; }
+		}
+	}
+
+	{ static int lastEnemyTime = 0;
+	  if ( enemyInSights ) lastEnemyTime = cg.time;
+	  else if ( cg.time - lastEnemyTime < 300 ) enemyInSights = qtrue; }
 
 	// DHM - Nerve :: show reticle in limbo and spectator
 	if ( cgs.gametype >= GT_WOLF && ( ( cg.snap->ps.pm_flags & PMF_FOLLOW ) || cg.demoPlayback ) ) {
@@ -2501,6 +2554,7 @@ static void CG_DrawCrosshair( void ) {
 	f = (float)cg.snap->ps.aimSpreadScale / 255.0;
 	w *= ( 1 + f * 2.0 );
 	h *= ( 1 + f * 2.0 );
+	if ( enemyInSights ) { w *= 1.8f; h *= 1.8f; }
 
 	x = cg_crosshairX.integer;
 	y = cg_crosshairY.integer;
@@ -2526,6 +2580,10 @@ static void CG_DrawCrosshair( void ) {
 								w, h, 0, 0, 1, 1, hShader );
 	}
 
+	if ( enemyInSights ) {
+		vec4_t red = { 1, 0, 0, 1 };
+		CG_FillRect( 317, 237, 6, 6, red );
+	}
 	trap_R_SetColor( NULL );
 }
 
