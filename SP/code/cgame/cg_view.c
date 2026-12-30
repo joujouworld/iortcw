@@ -607,12 +607,19 @@ static void CG_OffsetFirstPersonView( void ) {
 
 	delta = cg.bobfracsin * cg_bobpitch.value * speed;
 	if ( cg.predictedPlayerState.pm_flags & PMF_DUCKED ) {
-		delta *= 3;     // crouching
+		if ( cg_crouchSway.integer ) {
+			delta *= 3;     // crouching accentuates pitch (original)
+		}
+		// else: no extra accentuation; pitch bob at normal walking level
 	}
 	angles[PITCH] += delta;
 	delta = cg.bobfracsin * cg_bobroll.value * speed;
 	if ( cg.predictedPlayerState.pm_flags & PMF_DUCKED ) {
-		delta *= 3;     // crouching accentuates roll
+		if ( cg_crouchSway.integer ) {
+			delta *= 3;     // crouching accentuates roll (original)
+		} else {
+			delta = 0;     // crouching: suppress side-to-side roll sway
+		}
 	}
 	if ( cg.bobcycle & 1 ) {
 		delta = -delta;

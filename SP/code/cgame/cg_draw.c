@@ -2436,7 +2436,9 @@ static void CG_DrawCrosshair( void ) {
 
 	{ static int lastEnemyTime = 0;
 	  if ( enemyInSights ) lastEnemyTime = cg.time;
-	  else if ( cg.time - lastEnemyTime < 300 ) enemyInSights = qtrue; }
+	  /* hold briefly to avoid flicker; a negative diff means cg.time
+	     rewound (checkpoint reload after death/failure), so release */
+	  else if ( cg.time - lastEnemyTime >= 0 && cg.time - lastEnemyTime < 300 ) enemyInSights = qtrue; }
 
 	// DHM - Nerve :: show reticle in limbo and spectator
 	if ( cgs.gametype >= GT_WOLF && ( ( cg.snap->ps.pm_flags & PMF_FOLLOW ) || cg.demoPlayback ) ) {

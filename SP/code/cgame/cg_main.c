@@ -105,6 +105,7 @@ vmCvar_t cg_runroll;
 vmCvar_t cg_bobup;
 vmCvar_t cg_bobpitch;
 vmCvar_t cg_bobroll;
+vmCvar_t cg_crouchSway;
 vmCvar_t cg_swingSpeed;
 vmCvar_t cg_shadows;
 vmCvar_t cg_gibs;
@@ -361,6 +362,7 @@ cvarTable_t cvarTable[] = {
 	{ &cg_bobup, "cg_bobup", "0.005", CVAR_ARCHIVE },
 	{ &cg_bobpitch, "cg_bobpitch", "0.002", CVAR_ARCHIVE },
 	{ &cg_bobroll, "cg_bobroll", "0.002", CVAR_ARCHIVE },
+	{ &cg_crouchSway, "cg_crouchSway", "1", CVAR_ARCHIVE },
 
 	// JOSEPH 10-27-99
 	{ &cg_autoactivate, "cg_autoactivate", "1", CVAR_ARCHIVE },
