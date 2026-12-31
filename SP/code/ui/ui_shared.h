@@ -473,6 +473,7 @@ void Menu_PaintAll( void );
 menuDef_t *Menus_ActivateByName( const char *p );
 void Menu_Reset( void );
 qboolean Menus_AnyFullScreenVisible( void );
+qboolean JP_OptHierarchyActive( void );
 void  Menus_Activate( menuDef_t *menu );
 
 int UI_SelectForKey(int key);
@@ -490,6 +491,7 @@ void        LerpColor( vec4_t a, vec4_t b, vec4_t c, float t );
 void        Menus_CloseAll( void );
 void        Menu_Paint( menuDef_t *menu, qboolean forcePaint );
 void        Menu_SetFeederSelection( menuDef_t *menu, int feeder, int index, const char *name );
+void        JP_ResetSavegameListFocus( void ); /* JP: select first save file */
 void        Display_CacheAll( void );
 
 void        *UI_Alloc( int size );

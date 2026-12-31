@@ -2214,17 +2214,24 @@ Returns 0 when the key has no menu equivalent.
 static int CL_PadMenuKey( int key ) {
 	switch ( key ) {
 	case K_PAD0_DPAD_UP:
-	case K_PAD0_LEFTSTICK_UP:
-		return K_UPARROW;
 	case K_PAD0_DPAD_DOWN:
-	case K_PAD0_LEFTSTICK_DOWN:
-		return K_DOWNARROW;
 	case K_PAD0_DPAD_LEFT:
-	case K_PAD0_LEFTSTICK_LEFT:
-		return K_LEFTARROW;
 	case K_PAD0_DPAD_RIGHT:
+		/* JP: pass d-pad through raw; the UI disables it on the
+		   options tab levels and converts it elsewhere. */
+		return key;
+	case K_PAD0_LEFTSTICK_UP:
+	case K_PAD0_LEFTSTICK_DOWN:
+	case K_PAD0_LEFTSTICK_LEFT:
 	case K_PAD0_LEFTSTICK_RIGHT:
-		return K_RIGHTARROW;
+		/* JP: pass left stick raw; the UI converts it and uses
+		   up/down to select entries in save/load list boxes. */
+		return key;
+	case K_PAD0_LEFTSHOULDER:
+	case K_PAD0_RIGHTSHOULDER:
+		/* JP: pass LB/RB through raw; the UI uses them for
+		   hierarchical options navigation (direction matters). */
+		return key;
 	case K_PAD0_A:
 		return K_ENTER;
 	case K_PAD0_B:
@@ -2252,7 +2259,60 @@ void CL_KeyDownEvent( int key, unsigned time )
 	if( keys[key].repeats == 1 )
 		anykeydown++;
 
+
 	// gamepad menu navigation
+	/* JP: briefing/pregame may be shown without KEYCATCH_UI
+	   (UIMENU_BRIEFING does not set it, e.g. after ESC-interrupting
+	   a movie); still forward pad keys so d-pad right / A can
+	   advance the briefing arrow. */
+	/* JP: never forward Start here. After a top-menu load the
+	   active menu can still report UIMENU_BRIEFING (briefing is
+	   exempt from the no-visible-menu check in the UI and does
+	   not set KEYCATCH_UI), so this block ate Start as ESC and
+	   returned before the Start branch below could open the
+	   pause menu. Keyboard ESC cycled the menus once, after
+	   which Start worked. Start is handled below instead. */
+	if ( key != K_PAD0_START &&
+	     !( Key_GetCatcher( ) & KEYCATCH_UI ) && uivm && CL_PadMenuKey( key ) ) {
+		int am = VM_Call( uivm, UI_GET_ACTIVE_MENU );
+		if ( am == UIMENU_PREGAME || am == UIMENU_BRIEFING ) {
+			VM_Call( uivm, UI_KEY_EVENT, CL_PadMenuKey( key ), qtrue );
+			return;
+		}
+	}
+	/* JP: Start opens the pause menu directly in game. The
+	   togglemenu binding was unreliable right after loading from
+	   the top menu (queued command / stale CGAME or UI catcher
+	   ate the first press; ESC worked, then Start worked too).
+	   Bypass the binding when no menu is actually up.
+	   Still failed after a top-menu load: the state left behind
+	   by the load (cl.cameraMode from a previous cutscene, a
+	   stale UI catcher / menutype such as UIMENU_MAIN with no
+	   visible menu, savegame_loading) kept this branch from
+	   running, while ESC cleared it one piece at a time. So do
+	   not gate on cameraMode or on the exact stale menutype:
+	   in active play, Start opens the pause menu unless a real
+	   in-game menu (pause / notebook / clipboard / book /
+	   pregame / briefing) is up, in which case it acts as ESC
+	   below. */
+	if ( key == K_PAD0_START && uivm &&
+	     clc.state == CA_ACTIVE && !clc.demoplaying ) {
+		int am = VM_Call( uivm, UI_GET_ACTIVE_MENU );
+		qboolean menuUp = ( Key_GetCatcher( ) & KEYCATCH_UI ) &&
+			( am == UIMENU_INGAME || am == UIMENU_NOTEBOOK ||
+			  am == UIMENU_CLIPBOARD || am == UIMENU_BOOK1 ||
+			  am == UIMENU_BOOK2 || am == UIMENU_BOOK3 ||
+			  am == UIMENU_PREGAME || am == UIMENU_BRIEFING );
+		if ( !menuUp ) {
+			/* clear the stale load-time state that used to
+			   swallow this press */
+			cl.cameraMode = qfalse;
+			Cvar_Set( "savegame_loading", "0" );
+			Key_SetCatcher( Key_GetCatcher( ) & ~( KEYCATCH_CGAME | KEYCATCH_MESSAGE ) );
+			VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_INGAME );
+			return;
+		}
+	}
 	if ( Key_GetCatcher( ) & KEYCATCH_UI ) {
 		int menuKey = CL_PadMenuKey( key );
 		if ( menuKey == K_ESCAPE ) {

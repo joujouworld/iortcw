@@ -33,10 +33,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../client/client.h"
 #include "../sys/sys_local.h"
 
-#if !SDL_VERSION_ATLEAST(2, 0, 17)
-#define KMOD_SCROLL KMOD_RESERVED
-#endif
-
 static cvar_t *in_keyboardDebug     = NULL;
 
 static SDL_GameController *gamepad = NULL;
@@ -88,7 +84,7 @@ static void IN_PrintKey( const SDL_Keysym *keysym, keyNum_t key, qboolean down )
 	if( keysym->mod & KMOD_NUM )      Com_Printf( " KMOD_NUM" );
 	if( keysym->mod & KMOD_CAPS )     Com_Printf( " KMOD_CAPS" );
 	if( keysym->mod & KMOD_MODE )     Com_Printf( " KMOD_MODE" );
-	if( keysym->mod & KMOD_SCROLL )   Com_Printf( " KMOD_SCROLL" );
+	if( keysym->mod & KMOD_RESERVED ) Com_Printf( " KMOD_RESERVED" );
 
 	Com_Printf( " Q:0x%02x(%s)\n", key, Key_KeynumToString( key, qtrue ) );
 }
@@ -494,8 +490,7 @@ static void IN_InitJoystick( void )
 	}
 
 	total = SDL_NumJoysticks();
-	if ( total )
-		Com_Printf("%d possible joysticks\n", total);
+	Com_DPrintf("%d possible joysticks\n", total);
 
 	// Print list and build cvar to allow ui to select joystick.
 	for (i = 0; i < total; i++)
@@ -504,10 +499,7 @@ static void IN_InitJoystick( void )
 		Q_strcat(buf, sizeof(buf), "\n");
 	}
 
-	Cvar_Get( "in_availableJoysticks", "", CVAR_ROM );
-
-	// Update cvar on in_restart or controller add/remove.
-	Cvar_Set( "in_availableJoysticks", buf );
+	Cvar_Get( "in_availableJoysticks", buf, CVAR_ROM );
 
 	if( !in_joystick->integer ) {
 		Com_DPrintf( "Joystick is not active.\n" );
@@ -661,14 +653,7 @@ static void IN_GamepadMove( void )
 		qboolean pressed = SDL_GameControllerGetButton(gamepad, SDL_CONTROLLER_BUTTON_A + i);
 		if (pressed != stick_state.buttons[i])
 		{
-#if SDL_VERSION_ATLEAST( 2, 0, 14 )
-			if ( i >= SDL_CONTROLLER_BUTTON_MISC1 ) {
-				Com_QueueEvent(in_eventTime, SE_KEY, K_PAD0_MISC1 + i - SDL_CONTROLLER_BUTTON_MISC1, pressed, 0, NULL);
-			} else
-#endif
-			{
-				Com_QueueEvent(in_eventTime, SE_KEY, K_PAD0_A + i, pressed, 0, NULL);
-			}
+			Com_QueueEvent(in_eventTime, SE_KEY, K_PAD0_A + i, pressed, 0, NULL);
 			stick_state.buttons[i] = pressed;
 		}
 	}
@@ -707,7 +692,18 @@ static void IN_GamepadMove( void )
 			int negKey = negMap[i];
 			int posKey = posMap[i];
 
-			if (in_joystickUseAnalog->integer)
+			/* JP: while a menu is open, the left stick must emit
+			   key events for menu navigation. Its directions are
+			   bound to +forward/+back/+moveleft/+moveright, so
+			   with analog translation on, KeyToAxisAndSign()
+			   claimed them and no SE_KEY was ever queued -- the
+			   stick did nothing in menus (e.g. save/load file
+			   selection), even though the UI handles
+			   K_PAD0_LEFTSTICK_UP/DOWN. Skip analog translation
+			   for the left stick axes (0/1) in menus so the
+			   keydown/keyup queueing below runs instead. */
+			if (in_joystickUseAnalog->integer &&
+			    !(i < 2 && (Key_GetCatcher() & KEYCATCH_UI)))
 			{
 				int posAxis = 0, posSign = 0, negAxis = 0, negSign = 0;
 
@@ -740,6 +736,27 @@ static void IN_GamepadMove( void )
 				if (negAnalog && axis < 0)
 				{
 					translatedAxes[negAxis] = -axis * negSign;
+					translatedAxesSet[negAxis] = qtrue;
+				}
+			}
+			else if (in_joystickUseAnalog->integer)
+			{
+				/* JP: menu + left stick (see above): zero the
+				   translated movement axes so a stick tilted
+				   before the menu opened does not leave the
+				   player moving after the menu closes. The
+				   posAnalog/negAnalog flags stay false so the
+				   SE_KEY queueing below still runs. */
+				int posAxis = 0, posSign = 0, negAxis = 0, negSign = 0;
+
+				if (KeyToAxisAndSign(posKey, &posAxis, &posSign))
+				{
+					translatedAxes[posAxis] = 0;
+					translatedAxesSet[posAxis] = qtrue;
+				}
+				if (KeyToAxisAndSign(negKey, &negAxis, &negSign))
+				{
+					translatedAxes[negAxis] = 0;
 					translatedAxesSet[negAxis] = qtrue;
 				}
 			}
@@ -1138,7 +1155,9 @@ static void IN_ProcessEvents( void )
 							width = e.window.data1;
 							height = e.window.data2;
 
-							// ignore this event on fullscreen
+							// check for fullscreen
+							// SDL_WINDOWEVENT_RESIZED occurs when requested resolution != given resolution
+							// This prevents an infinite vid_restart loop 
 							if( cls.glconfig.isFullscreen )
 							{
 								break;

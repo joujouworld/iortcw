@@ -79,6 +79,7 @@ int BindingIDFromName( const char *name );
 qboolean Item_Bind_HandleKey( itemDef_t *item, int key, qboolean down );
 itemDef_t *Menu_SetPrevCursorItem( menuDef_t *menu );
 itemDef_t *Menu_SetNextCursorItem( menuDef_t *menu );
+itemDef_t *Menu_GetFocusedItem( menuDef_t *menu );
 static qboolean Menu_OverActiveItem( menuDef_t *menu, float x, float y );
 
 #ifdef CGAME
@@ -1794,6 +1795,10 @@ qboolean Item_SetFocus( itemDef_t *item, float x, float y ) {
 					Item_RunScript( oldFocus, oldFocus->onFocus );
 				}
 			}
+			/* JP: report failure so keyboard navigation skips this
+			   text item instead of stopping on it (it previously
+			   returned qtrue while restoring the old focus). */
+			return qfalse;
 		}
 	} else {
 		item->window.flags |= WINDOW_HASFOCUS;
@@ -2125,6 +2130,14 @@ qboolean Item_OwnerDraw_HandleKey( itemDef_t *item, int key ) {
 qboolean Item_ListBox_HandleKey( itemDef_t *item, int key, qboolean down, qboolean force ) {
 	listBoxDef_t *listPtr = (listBoxDef_t*)item->typeData;
 	int count = DC->feederCount( item->special );
+	/* JP: empty list (e.g. no savegames): cursor would go to -1 */
+	if ( count <= 0 ) {
+		listPtr->cursorPos = 0;
+		listPtr->startPos = 0;
+		listPtr->endPos = 0;
+		item->cursorPos = 0;
+		return qtrue;
+	}
 	int max, viewmax;
 
 	if ( force || ( Rect_ContainsPoint( &item->window.rect, DC->cursorx, DC->cursory ) && item->window.flags & WINDOW_HASFOCUS ) ) {
@@ -2993,13 +3006,70 @@ static void Display_CloseCinematics( void ) {
 	}
 }
 
+/* JP: entering the load/save screen (or reloading the list, e.g.
+   toggling autosaves) always selects the first file at the top
+   and focuses the list, instead of keeping the previous mid-list
+   selection. With one file it is selected; with none the cursor
+   is parked at 0 and no feeder selection is made (the caller
+   clears ui_savegameName/ui_savegameInfo). */
+void JP_ResetSavegameListFocus( void ) {
+	int i, j;
+	menuDef_t *focusMenu = NULL;
+	itemDef_t *focusItem = NULL;
+	for ( i = 0; i < menuCount; i++ ) {
+		for ( j = 0; j < Menus[i].itemCount; j++ ) {
+			itemDef_t *it = Menus[i].items[j];
+			if ( it->type == ITEM_TYPE_LISTBOX && it->window.name &&
+			     !Q_stricmp( it->window.name, "savegamelist" ) &&
+			     !( it->window.flags & WINDOW_DECORATION ) ) {
+				listBoxDef_t *listPtr = (listBoxDef_t*)it->typeData;
+				if ( listPtr ) {
+					listPtr->cursorPos = 0;
+					listPtr->startPos = 0;
+					listPtr->endPos = 0;
+				}
+				it->cursorPos = 0;
+				if ( ( Menus[i].window.flags & WINDOW_VISIBLE ) &&
+				     ( it->window.flags & WINDOW_VISIBLE ) && !focusItem ) {
+					focusMenu = &Menus[i];
+					focusItem = it;
+				}
+			}
+		}
+	}
+	if ( focusItem ) {
+		for ( i = 0; i < menuCount; i++ ) {
+			Menus[i].window.flags &= ~WINDOW_HASFOCUS;
+			for ( j = 0; j < Menus[i].itemCount; j++ )
+				Menus[i].items[j]->window.flags &= ~WINDOW_HASFOCUS;
+		}
+		focusMenu->window.flags |= WINDOW_HASFOCUS;
+		focusItem->window.flags |= WINDOW_HASFOCUS;
+		for ( i = 0; i < focusMenu->itemCount; i++ )
+			if ( focusMenu->items[i] == focusItem ) focusMenu->cursorItem = i;
+		if ( DC->feederCount( focusItem->special ) > 0 )
+			DC->feederSelection( focusItem->special, 0 );
+		if ( focusItem->onFocus ) Item_RunScript( focusItem, focusItem->onFocus );
+	}
+}
+
 void  Menus_Activate( menuDef_t *menu ) {
+	int i;
+	qboolean hasSaveList = qfalse;
 	menu->window.flags |= ( WINDOW_HASFOCUS | WINDOW_VISIBLE );
 	if ( menu->onOpen ) {
 		itemDef_t item;
 		item.parent = menu;
 		Item_RunScript( &item, menu->onOpen );
 	}
+	for ( i = 0; i < menu->itemCount; i++ ) {
+		itemDef_t *it = menu->items[i];
+		if ( it->type == ITEM_TYPE_LISTBOX && it->window.name &&
+		     !Q_stricmp( it->window.name, "savegamelist" ) &&
+		     !( it->window.flags & WINDOW_DECORATION ) )
+			hasSaveList = qtrue;
+	}
+	if ( hasSaveList ) JP_ResetSavegameListFocus();
 
 	if ( menu->soundName && *menu->soundName ) {
 //		DC->stopBackgroundTrack();					// you don't want to do this since it will reset s_rawend
@@ -3090,13 +3160,646 @@ int UI_SelectForKey(int key)
 	return 0;
 }
 
+
+itemDef_t *Menu_GetFocusedItem( menuDef_t *menu );
+/* JP: hierarchical options navigation.
+   level 0: top tabs (setup_menu), LB/RB moves (d-pad disabled), A enters
+   level 1: sub tabs (ctr_* items of the page), LB/RB moves (d-pad
+            disabled), A enters
+   level 2: setting items, d-pad up/down selects, left/right changes
+   B steps back one level. */
+static int jpOptLevel = 0;
+static int jpOptTop = 0;
+static int jpOptPauseIdx = 0; /* ingame pause-bar index (all 6 items) */
+static int jpOptSub = 0;
+static int jpOptPageIdx = -1;      /* page currently displayed */
+static int jpOptSettingIdx = 0;    /* level 2 index, tracked ourselves */
+static itemDef_t *jpOptLastItem = NULL;
+static qboolean jpOptWasSetup = qfalse;
+static qboolean jpOptIngame = qfalse; /* pause-menu options (ingame_*) */
+static const char *jpOptTopNames[] = { "controls", "system", "gameoptions", "modoptions", "defaults" };
+static const char *jpOptPageNames[] = { "control_menu", "system_menu", "options_menu", "mods_menu", "default_menu" };
+/* In-game pause menu has its own pages; the hierarchy was only
+   wired to setup_menu, so RB moved setting items there. */
+static const char *jpOptInTopNames[] = { "controls", "options", "system" };
+static const char *jpOptInPageNames[] = { "ingame_controls", "ingame_options", "ingame_system" };
+static int JP_OptCount( void ) { return jpOptIngame ? 3 : 5; }
+static const char *JP_OptPageName( int i ) { return jpOptIngame ? jpOptInPageNames[i] : jpOptPageNames[i]; }
+static const char *JP_OptTopName( int i ) { return jpOptIngame ? jpOptInTopNames[i] : jpOptTopNames[i]; }
+static menuDef_t *JP_OptTopMenu( void ) { return Menus_FindByName( jpOptIngame ? "ingame" : "setup_menu" ); }
+
+static menuDef_t *JP_OptPage( void ) {
+	int i;
+	/* Prefer the tracked page: if a stale page is also visible
+	   (overlap), picking the first visible one made d-pad collect
+	   items from the wrong page, so the bottom buttons of the
+	   displayed page (advanced/apply) were unreachable. */
+	if ( jpOptPageIdx >= 0 && jpOptPageIdx < JP_OptCount() ) {
+		menuDef_t *m = Menus_FindByName( JP_OptPageName( jpOptPageIdx ) );
+		if ( m && ( m->window.flags & WINDOW_VISIBLE ) ) return m;
+	}
+	for ( i = 0; i < JP_OptCount(); i++ ) {
+		menuDef_t *m = Menus_FindByName( JP_OptPageName( i ) );
+		if ( m && ( m->window.flags & WINDOW_VISIBLE ) ) return m;
+	}
+	return NULL;
+}
+/* Close every options page except keepIdx (-1: all). Page scripts
+   only close the other pages when a top tab action runs, so leaving
+   via B/Esc at level 0 (setup_menu onEsc closes setup only) left
+   the page visible; re-entering options then stacked control_menu
+   on top of it and both pages drew overlapped. */
+static void JP_OptClosePages( int keepIdx ) {
+	int i;
+	for ( i = 0; i < JP_OptCount(); i++ ) {
+		if ( i != keepIdx ) Menus_CloseByName( JP_OptPageName( i ) );
+	}
+}
+static int JP_OptVisiblePageIdx( void ) {
+	int i, found = -1;
+	for ( i = 0; i < JP_OptCount(); i++ ) {
+		menuDef_t *m = Menus_FindByName( JP_OptPageName( i ) );
+		if ( m && ( m->window.flags & WINDOW_VISIBLE ) ) {
+			if ( i == jpOptPageIdx ) return i;
+			if ( found < 0 ) found = i;
+		}
+	}
+	return found;
+}
+/* Enforce exactly one visible page; returns its index or -1. */
+static int JP_OptEnforceSinglePage( void ) {
+	int keep = JP_OptVisiblePageIdx();
+	if ( keep >= 0 ) JP_OptClosePages( keep );
+	if ( keep >= 0 && jpOptPageIdx >= 0 && keep != jpOptPageIdx ) {
+		/* page switched outside the hierarchy (mouse click on a
+		   top tab): resync the top index, focus is left alone */
+		jpOptTop = keep;
+	}
+	jpOptPageIdx = keep;
+	return keep;
+}
+static void JP_OptFocus( menuDef_t *menu, itemDef_t *item ) {
+	int i, j;
+	if ( !menu || !item ) return;
+	for ( i = 0; i < menuCount; i++ ) {
+		Menus[i].window.flags &= ~WINDOW_HASFOCUS;
+		for ( j = 0; j < Menus[i].itemCount; j++ )
+			Menus[i].items[j]->window.flags &= ~WINDOW_HASFOCUS;
+	}
+	menu->window.flags |= WINDOW_HASFOCUS;
+	item->window.flags |= WINDOW_HASFOCUS;
+	for ( i = 0; i < menu->itemCount; i++ )
+		if ( menu->items[i] == item ) menu->cursorItem = i;
+	if ( item->onFocus ) Item_RunScript( item, item->onFocus );
+}
+static itemDef_t *JP_OptTopItem( menuDef_t *setup, int idx ) {
+	int i;
+	for ( i = 0; i < setup->itemCount; i++ )
+		if ( setup->items[i]->window.name && !Q_stricmp( setup->items[i]->window.name, JP_OptTopName( idx ) ) )
+			return setup->items[i];
+	return NULL;
+}
+/* Pause bar items (save/load/controls/options/system/quit),
+   left-to-right. Level 0 in-game cycles all of them, not just
+   the three that have option pages. */
+static int JP_OptCollectPause( itemDef_t **out, int max ) {
+	menuDef_t *bar = Menus_FindByName( "ingame" );
+	int i, n = 0, a, b;
+	if ( !bar ) return 0;
+	for ( i = 0; i < bar->itemCount && n < max; i++ ) {
+		itemDef_t *it = bar->items[i];
+		if ( !( it->window.flags & WINDOW_VISIBLE ) ) continue;
+		if ( it->window.flags & WINDOW_DECORATION ) continue;
+		if ( !it->action || !*it->action ) continue;
+		if ( it->type != ITEM_TYPE_TEXT && it->type != ITEM_TYPE_BUTTON ) continue;
+		out[n++] = it;
+	}
+	for ( a = 0; a < n; a++ )
+		for ( b = a + 1; b < n; b++ )
+			if ( out[b]->window.rect.x < out[a]->window.rect.x ) {
+				itemDef_t *tmp = out[a]; out[a] = out[b]; out[b] = tmp;
+			}
+	return n;
+}
+static int JP_OptPausePageIdx( itemDef_t *it ) {
+	int i;
+	if ( !it || !it->window.name ) return -1;
+	for ( i = 0; i < 3; i++ )
+		if ( !Q_stricmp( it->window.name, jpOptInTopNames[i] ) ) return i;
+	return -1;
+}
+static void JP_OptSyncPauseIdx( void ) {
+	itemDef_t *items[16]; int n = JP_OptCollectPause( items, 16 ), i;
+	for ( i = 0; i < n; i++ )
+		if ( JP_OptPausePageIdx( items[i] ) == jpOptTop ) { jpOptPauseIdx = i; return; }
+}
+static int JP_OptCollect( menuDef_t *page, itemDef_t **out, int max, qboolean sub ) {
+	int i, n = 0;
+	if ( !page ) return 0;
+	for ( i = 0; i < page->itemCount && n < max; i++ ) {
+		itemDef_t *it = page->items[i];
+		const char *name = it->window.name ? it->window.name : "";
+		if ( !( it->window.flags & WINDOW_VISIBLE ) ) continue;
+		if ( it->window.flags & WINDOW_DECORATION ) continue;
+		if ( sub ) {
+			/* ctr_shoot_advanced is the "advanced" button at the
+			   bottom of the shoot page, not a sub tab */
+			if ( !Q_strncmp( name, "ctr_", 4 ) && !strstr( name, "_advanced" ) ) out[n++] = it;
+		} else {
+			if ( !Q_strncmp( name, "ctr_", 4 ) && !strstr( name, "_advanced" ) ) continue;
+			if ( !Q_stricmp( name, "window" ) || !Q_stricmp( name, "window2" ) ||
+			     !Q_stricmp( name, "fadebox" ) || strstr( name, "message" ) ) continue;
+			/* bottom buttons by name, regardless of type: the
+			   advanced (詳細設定) and apply (適用) buttons must
+			   always be reachable by d-pad up/down */
+			if ( strstr( name, "_advanced" ) ||
+			     !Q_stricmp( name, "graphicsapply" ) ||
+			     !Q_stricmp( name, "applysystem" ) ) {
+				out[n++] = it;
+				continue;
+			}
+			switch ( it->type ) {
+			case ITEM_TYPE_BIND: case ITEM_TYPE_YESNO: case ITEM_TYPE_MULTI:
+			case ITEM_TYPE_SLIDER: case ITEM_TYPE_LISTBOX: case ITEM_TYPE_EDITFIELD:
+			case ITEM_TYPE_NUMERICFIELD: case ITEM_TYPE_CHECKBOX: case ITEM_TYPE_RADIOBUTTON:
+			case ITEM_TYPE_BUTTON: case ITEM_TYPE_COMBO:
+				/* BUTTON covers "advanced" (詳細設定) and "apply" (適用),
+				   which were unreachable by d-pad before */
+				out[n++] = it; break;
+			case ITEM_TYPE_TEXT:
+				if ( it->action && *it->action ) out[n++] = it;
+				break;
+			default: break;
+			}
+		}
+	}
+	if ( !sub ) {
+		/* JP: sort settings top-to-bottom so d-pad down reaches the
+		   bottom buttons (advanced/apply) last, regardless of the
+		   order they are defined in the menu file */
+		int a, b;
+		for ( a = 0; a < n; a++ )
+			for ( b = a + 1; b < n; b++ )
+				if ( out[b]->window.rect.y < out[a]->window.rect.y ||
+				     ( out[b]->window.rect.y == out[a]->window.rect.y &&
+				       out[b]->window.rect.x < out[a]->window.rect.x ) ) {
+					itemDef_t *tmp = out[a]; out[a] = out[b]; out[b] = tmp;
+				}
+	}
+	if ( sub ) {
+		/* JP: menu file order is not left-to-right (e.g. controls page
+		   lists the last sub tab before the third), so sort by x.
+		   Without this RB from the third tab wrapped to the first. */
+		int a, b;
+		for ( a = 0; a < n; a++ )
+			for ( b = a + 1; b < n; b++ )
+				if ( out[b]->window.rect.x < out[a]->window.rect.x ) {
+					itemDef_t *tmp = out[a]; out[a] = out[b]; out[b] = tmp;
+				}
+	}
+	return n;
+}
+static void JP_OptFocusTop( void ) {
+	menuDef_t *setup = JP_OptTopMenu();
+	if ( jpOptIngame ) {
+		itemDef_t *items[16]; int n = JP_OptCollectPause( items, 16 );
+		if ( n > 0 ) {
+			if ( jpOptPauseIdx < 0 || jpOptPauseIdx >= n ) jpOptPauseIdx = 0;
+			JP_OptFocus( setup, items[jpOptPauseIdx] );
+			return;
+		}
+	}
+	if ( setup ) JP_OptFocus( setup, JP_OptTopItem( setup, jpOptTop ) );
+}
+static void JP_OptFocusSub( qboolean runAction ) {
+	itemDef_t *subs[16]; int n = JP_OptCollect( JP_OptPage(), subs, 16, qtrue );
+	if ( n <= 0 ) return;
+	if ( jpOptSub >= n ) jpOptSub = n - 1;
+	if ( jpOptSub < 0 ) jpOptSub = 0;
+	JP_OptFocus( JP_OptPage(), subs[jpOptSub] );
+	if ( runAction ) Item_Action( subs[jpOptSub] );
+	/* action may have changed visibility; keep focus on the sub tab */
+	JP_OptFocus( JP_OptPage(), subs[jpOptSub] );
+}
+static void JP_OptFocusFirstSetting( void ) {
+	itemDef_t *items[128]; int n = JP_OptCollect( JP_OptPage(), items, 128, qfalse );
+	jpOptSettingIdx = 0;
+	jpOptLastItem = ( n > 0 ) ? items[0] : NULL;
+	if ( n > 0 ) JP_OptFocus( JP_OptPage(), items[0] );
+}
+void JP_OptTick( void ) {
+	menuDef_t *setup = Menus_FindByName( "setup_menu" );
+	menuDef_t *ingame = Menus_FindByName( "ingame" );
+	qboolean setupVis = setup && ( setup->window.flags & WINDOW_VISIBLE );
+	qboolean ingameVis = ingame && ( ingame->window.flags & WINDOW_VISIBLE );
+	qboolean vis = setupVis;
+	qboolean wantIngame = qfalse;
+	if ( !setupVis && ingameVis ) {
+		/* hierarchy activates once an ingame options page is open;
+		   the pause bar alone keeps normal LB/RB cursor movement */
+		int i;
+		for ( i = 0; i < 3; i++ ) {
+			menuDef_t *m = Menus_FindByName( jpOptInPageNames[i] );
+			if ( m && ( m->window.flags & WINDOW_VISIBLE ) ) { vis = qtrue; wantIngame = qtrue; break; }
+		}
+		/* stay active at level 0 after LB/RB moved focus to a
+		   pause-bar item without a page (save/load/quit), so
+		   LB/RB keeps cycling all six items. If another menu
+		   (save/load/quit confirm) stacked on top, deactivate. */
+		if ( !vis && jpOptWasSetup && jpOptIngame && jpOptLevel == 0 ) {
+			int visible = 0;
+			for ( i = 0; i < menuCount; i++ )
+				if ( Menus[i].window.flags & WINDOW_VISIBLE ) visible++;
+			if ( visible <= 1 ) { vis = qtrue; wantIngame = qtrue; }
+		}
+	}
+	if ( vis && ( !jpOptWasSetup || wantIngame != jpOptIngame ) ) {
+		jpOptIngame = wantIngame;
+		jpOptPageIdx = -1;
+		JP_OptEnforceSinglePage();
+		jpOptLevel = 0; jpOptSub = 0;
+		jpOptTop = ( jpOptPageIdx >= 0 ) ? jpOptPageIdx : 0;
+		if ( jpOptIngame ) JP_OptSyncPauseIdx();
+		JP_OptFocusTop();
+	} else if ( vis ) {
+		/* never let two pages draw overlapped */
+		JP_OptEnforceSinglePage();
+	}
+	if ( !vis && jpOptWasSetup ) {
+		/* leaving options: do not leave a page visible behind
+		   the main/pause menu, or it overlaps on re-entry */
+		JP_OptClosePages( -1 );
+		jpOptPageIdx = -1;
+		jpOptLevel = 0;
+		jpOptIngame = qfalse;
+	}
+	jpOptWasSetup = vis;
+}
+qboolean JP_OptHierarchyActive( void ) {
+	int i;
+	if ( jpOptWasSetup ) return qtrue;
+	/* Tick runs on paint; a key can arrive before the first paint
+	   after a page opened, so also check visibility directly. */
+	for ( i = 0; i < 3; i++ ) {
+		menuDef_t *m = Menus_FindByName( jpOptInPageNames[i] );
+		if ( m && ( m->window.flags & WINDOW_VISIBLE ) ) return qtrue;
+	}
+	return qfalse;
+}
+/* returns qtrue if the key was consumed by hierarchy navigation */
+static qboolean JP_OptKey( int key ) {
+	menuDef_t *setup = JP_OptTopMenu();
+	itemDef_t *subs[16], *items[128]; int n, i, dir = 0;
+	if ( !jpOptWasSetup || !setup || !( setup->window.flags & WINDOW_VISIBLE ) ) return qfalse;
+	if ( jpOptIngame && jpOptLevel > 0 && !JP_OptPage() ) return qfalse;
+	if ( key == K_PAD0_LEFTSHOULDER || key == K_LEFTARROW || key == K_UPARROW ) dir = -1;
+	if ( key == K_PAD0_RIGHTSHOULDER || key == K_RIGHTARROW || key == K_DOWNARROW ) dir = 1;
+	/* restart confirmation popup (from the apply button): cycle
+	   yes/no with d-pad/LB/RB, A decides, B = no. Without this the
+	   popup could not be operated by controller at all. */
+	{
+		static const char *popNames[] = { "vid_restart_popmenu", "snd_restart_popmenu", "rec_restart_popmenu",
+			"in_vid_restart_popmenu", "in_snd_restart_popmenu", "in_rec_restart_popmenu" };
+		menuDef_t *pop = NULL;
+		for ( i = 0; i < 6; i++ ) {
+			menuDef_t *m = Menus_FindByName( popNames[i] );
+			if ( m && ( m->window.flags & WINDOW_VISIBLE ) ) { pop = m; break; }
+		}
+		if ( pop ) {
+			itemDef_t *yes = NULL, *no = NULL, *cur;
+			for ( i = 0; i < pop->itemCount; i++ ) {
+				const char *nm = pop->items[i]->window.name;
+				if ( nm && !Q_stricmp( nm, "yes" ) ) yes = pop->items[i];
+				if ( nm && !Q_stricmp( nm, "no" ) ) no = pop->items[i];
+			}
+			cur = Menu_GetFocusedItem( pop );
+			if ( dir || key == K_LEFTARROW || key == K_RIGHTARROW ||
+			     key == K_UPARROW || key == K_DOWNARROW ) {
+				JP_OptFocus( pop, ( cur == yes ) ? no : yes );
+				return qtrue;
+			}
+			if ( key == K_ENTER || key == K_ESCAPE ) {
+				itemDef_t *sel = ( key == K_ESCAPE ) ? no : ( cur ? cur : no );
+				qboolean isNo = ( sel == no );
+				if ( sel ) Item_Action( sel );
+				if ( isNo ) {
+					/* script reopened setup+system; resync */
+					jpOptPageIdx = jpOptIngame ? 2 : 1; jpOptTop = jpOptPageIdx; jpOptLevel = 1;
+					JP_OptEnforceSinglePage();
+					JP_OptFocusSub( qfalse );
+				}
+				return qtrue;
+			}
+			return qtrue;
+		}
+	}
+	if ( jpOptLevel == 0 ) {
+		if ( dir && jpOptIngame ) {
+			/* cycle all pause-bar items; page items show their
+			   page, save/load/quit just take focus (A runs them) */
+			itemDef_t *bar[16]; int bn = JP_OptCollectPause( bar, 16 );
+			if ( bn > 0 ) {
+				int page;
+				jpOptPauseIdx = ( jpOptPauseIdx + dir + bn ) % bn;
+				page = JP_OptPausePageIdx( bar[jpOptPauseIdx] );
+				if ( page >= 0 ) {
+					jpOptTop = page;
+					Item_Action( bar[jpOptPauseIdx] );
+					jpOptPageIdx = page;
+					JP_OptClosePages( page );
+				} else {
+					JP_OptClosePages( -1 );
+					jpOptPageIdx = -1;
+				}
+				JP_OptFocusTop();
+			}
+			return qtrue;
+		}
+		if ( dir ) {
+			jpOptTop = ( jpOptTop + dir + JP_OptCount() ) % JP_OptCount();
+			JP_OptFocusTop();
+			return qtrue;
+		}
+		if ( key == K_ENTER && jpOptIngame ) {
+			itemDef_t *bar[16]; int bn = JP_OptCollectPause( bar, 16 );
+			if ( bn > 0 && jpOptPauseIdx >= 0 && jpOptPauseIdx < bn &&
+			     JP_OptPausePageIdx( bar[jpOptPauseIdx] ) < 0 ) {
+				/* save/load/quit: leave hierarchy, run the item */
+				itemDef_t *target = bar[jpOptPauseIdx];
+				JP_OptClosePages( -1 );
+				jpOptPageIdx = -1; jpOptLevel = 0;
+				jpOptWasSetup = qfalse; jpOptIngame = qfalse;
+				Item_Action( target );
+				return qtrue;
+			}
+		}
+		if ( key == K_ENTER ) {
+			itemDef_t *top = JP_OptTopItem( setup, jpOptTop );
+			if ( top ) Item_Action( top );
+			jpOptPageIdx = jpOptTop;
+			JP_OptClosePages( jpOptPageIdx );
+			jpOptSub = 0;
+			n = JP_OptCollect( JP_OptPage(), subs, 16, qtrue );
+			if ( n > 0 ) { jpOptLevel = 1; JP_OptFocusSub( qtrue ); }
+			else { jpOptLevel = 2; JP_OptFocusFirstSetting(); }
+			return qtrue;
+		}
+		if ( key == K_ESCAPE ) {
+			/* B/Esc: close pages too, not just setup_menu,
+			   otherwise the page stays visible and overlaps
+			   the next time options are opened */
+			JP_OptClosePages( -1 );
+			jpOptPageIdx = -1;
+			if ( jpOptIngame ) {
+				/* level 0 is the pause bar itself: B leaves the
+				   pause menu (ingame.menu has no onESC, so close
+				   everything and unpause like "closeingame"). */
+				jpOptWasSetup = qfalse;
+				jpOptIngame = qfalse;
+				jpOptLevel = 0;
+				Menus_CloseAll();
+				DC->Pause( qfalse );
+				return qtrue;
+			} else {
+				Menus_CloseByName( "setup_menu" );
+				Menus_OpenByName( "main" );
+			}
+			return qtrue;
+		}
+		return qfalse;
+	}
+	if ( jpOptLevel == 1 ) {
+		if ( dir ) {
+			n = JP_OptCollect( JP_OptPage(), subs, 16, qtrue );
+			if ( n > 0 ) {
+				jpOptSub = ( jpOptSub + dir + n ) % n;
+				JP_OptFocusSub( qtrue );
+			}
+			return qtrue;
+		}
+		if ( key == K_ENTER ) {
+			jpOptLevel = 2;
+			JP_OptFocusFirstSetting();
+			return qtrue;
+		}
+		if ( key == K_ESCAPE ) {
+			jpOptLevel = 0;
+			JP_OptFocusTop();
+			return qtrue;
+		}
+		return qtrue;
+	}
+	/* level 2 */
+	if ( key == K_ESCAPE ) {
+		/* in the shoot-advanced group, B returns to the shoot
+		   list with focus on the advanced button */
+		menuDef_t *page = JP_OptPage();
+		if ( page && jpOptPageIdx == 0 ) {
+			itemDef_t *advBtn = NULL;
+			qboolean advVisible = qfalse;
+			for ( i = 0; i < page->itemCount; i++ ) {
+				const char *nm = page->items[i]->window.name;
+				if ( !nm ) continue;
+				if ( !Q_stricmp( nm, "ctr_shoot_advanced" ) ) advBtn = page->items[i];
+				if ( !Q_stricmp( nm, "shoot_advanced" ) &&
+				     ( page->items[i]->window.flags & WINDOW_VISIBLE ) ) advVisible = qtrue;
+			}
+			if ( advVisible && advBtn ) {
+				itemDef_t *subs2[16];
+				int n2 = JP_OptCollect( page, subs2, 16, qtrue );
+				for ( i = 0; i < n2; i++ ) {
+					const char *nm = subs2[i]->window.name;
+					if ( nm && !Q_stricmp( nm, "ctr_shoot" ) ) {
+						jpOptSub = i;
+						Item_Action( subs2[i] ); /* show shoot + advanced button */
+						break;
+					}
+				}
+				n = JP_OptCollect( page, items, 128, qfalse );
+				for ( i = 0; i < n; i++ ) if ( items[i] == advBtn ) jpOptSettingIdx = i;
+				jpOptLastItem = advBtn;
+				JP_OptFocus( page, advBtn );
+				return qtrue;
+			}
+		}
+		n = JP_OptCollect( JP_OptPage(), subs, 16, qtrue );
+		if ( n > 0 ) { jpOptLevel = 1; JP_OptFocusSub( qfalse ); }
+		else { jpOptLevel = 0; JP_OptFocusTop(); }
+		return qtrue;
+	}
+	if ( key == K_UPARROW || key == K_DOWNARROW ) {
+		menuDef_t *page = JP_OptPage();
+		itemDef_t *cur = page ? Menu_GetFocusedItem( page ) : NULL;
+		n = JP_OptCollect( page, items, 128, qfalse );
+		if ( n > 0 ) {
+			int idx = jpOptSettingIdx;
+			/* adopt the focused item only if focus moved outside
+			   our navigation (mouse hover/click); otherwise the
+			   tracked index wins, so a resting mouse cursor over
+			   another item cannot reset the position and make
+			   the bottom buttons unreachable */
+			if ( cur && cur != jpOptLastItem ) {
+				for ( i = 0; i < n; i++ ) if ( items[i] == cur ) idx = i;
+			}
+			if ( idx < 0 || idx >= n ) idx = 0;
+			idx = ( idx + ( key == K_DOWNARROW ? 1 : -1 ) + n ) % n;
+			jpOptSettingIdx = idx;
+			jpOptLastItem = items[idx];
+			JP_OptFocus( page, items[idx] );
+		}
+		return qtrue;
+	}
+	if ( key == K_PAD0_LEFTSHOULDER || key == K_PAD0_RIGHTSHOULDER ) return qtrue;
+	if ( key == K_ENTER ) {
+		menuDef_t *page = JP_OptPage();
+		itemDef_t *cur = page ? Menu_GetFocusedItem( page ) : NULL;
+		const char *name = ( cur && cur->window.name ) ? cur->window.name : "";
+		/* defaults yes/no leaves the page (no: opens control_menu),
+		   so resync the hierarchy instead of staying at level 2 */
+		if ( page && page->window.name && !Q_stricmp( page->window.name, "default_menu" ) &&
+		     ( !Q_stricmp( name, "yes" ) || !Q_stricmp( name, "no" ) ) ) {
+			qboolean isNo = !Q_stricmp( name, "no" );
+			Item_Action( cur );
+			if ( isNo ) jpOptTop = 0;
+			jpOptPageIdx = isNo ? 0 : 4;
+			JP_OptClosePages( jpOptPageIdx );
+			jpOptLevel = 0;
+			JP_OptFocusTop();
+			return qtrue;
+		}
+		/* advanced button swaps the visible group; move focus to
+		   the first item of the new group */
+		if ( cur && strstr( name, "_advanced" ) ) {
+			Item_Action( cur );
+			JP_OptFocusFirstSetting();
+			return qtrue;
+		}
+		/* apply button opens a restart popup; focus its "no"
+		   so the controller can answer it (handled above) */
+		if ( cur && ( !Q_stricmp( name, "graphicsapply" ) ||
+		              !Q_stricmp( name, "applysystem" ) ) ) {
+			static const char *popNames[] = { "vid_restart_popmenu", "snd_restart_popmenu", "rec_restart_popmenu",
+			"in_vid_restart_popmenu", "in_snd_restart_popmenu", "in_rec_restart_popmenu" };
+			Item_Action( cur );
+			for ( i = 0; i < 6; i++ ) {
+				menuDef_t *pop = Menus_FindByName( popNames[i] );
+				if ( pop && ( pop->window.flags & WINDOW_VISIBLE ) ) {
+					int j;
+					for ( j = 0; j < pop->itemCount; j++ ) {
+						const char *nm = pop->items[j]->window.name;
+						if ( nm && !Q_stricmp( nm, "no" ) ) JP_OptFocus( pop, pop->items[j] );
+					}
+					break;
+				}
+			}
+			return qtrue;
+		}
+	}
+	return qfalse; /* left/right/Enter: normal item handling */
+}
+
 void Menu_HandleKey( menuDef_t *menu, int key, qboolean down ) {
 	int i;
+	int origKey = key;
 	itemDef_t *item = NULL;
 
 	if ( g_waitingForKey && down ) {
 		Item_Bind_HandleKey( g_bindItem, key, down );
 		return;
+	}
+
+	/* JP: pregame (briefing) forward arrow. but2_alt is only
+	   visible while the mouse hovers it, and focus may sit on
+	   another stacked menu (e.g. after ESC-interrupting the
+	   movie), so d-pad right / A often did nothing. Run the
+	   arrow action directly whenever pregame is visible. */
+	if ( down && ( origKey == K_PAD0_DPAD_RIGHT || origKey == K_PAD0_A ||
+	     key == K_RIGHTARROW || key == K_ENTER ) ) {
+		menuDef_t *pre = Menus_FindByName( "pregame" );
+		if ( pre && ( pre->window.flags & WINDOW_VISIBLE ) ) {
+			int j;
+			for ( j = 0; j < pre->itemCount; j++ ) {
+				itemDef_t *it = pre->items[j];
+				if ( it->window.name && !Q_stricmp( it->window.name, "but2_alt" ) ) {
+					it->window.flags |= WINDOW_VISIBLE;
+					JP_OptFocus( pre, it );
+					Item_Action( it );
+					return;
+				}
+			}
+		}
+	}
+
+	/* JP: on the options tab levels (0/1) only LB/RB move; swallow
+	   the d-pad so it cannot move focus there. Keyboard arrows and
+	   the left stick still work, and the d-pad works at level 2. */
+	if ( down && jpOptLevel < 2 &&
+	     ( key == K_PAD0_DPAD_UP || key == K_PAD0_DPAD_DOWN ||
+	       key == K_PAD0_DPAD_LEFT || key == K_PAD0_DPAD_RIGHT ) ) {
+		menuDef_t *setup = JP_OptTopMenu();
+		if ( jpOptWasSetup && setup && ( setup->window.flags & WINDOW_VISIBLE ) ) return;
+	}
+
+	/* JP: translate gamepad buttons here as well as in the client, so
+	   navigation works even if the exe side did not convert them. */
+	switch ( key ) {
+	case K_PAD0_DPAD_UP: case K_PAD0_LEFTSTICK_UP: key = K_UPARROW; break;
+	case K_PAD0_DPAD_DOWN: case K_PAD0_LEFTSTICK_DOWN: key = K_DOWNARROW; break;
+	case K_PAD0_DPAD_LEFT: case K_PAD0_LEFTSTICK_LEFT: key = K_LEFTARROW; break;
+	case K_PAD0_DPAD_RIGHT: case K_PAD0_LEFTSTICK_RIGHT: key = K_RIGHTARROW; break;
+	case K_PAD0_A: key = K_ENTER; break;
+	case K_PAD0_B: case K_PAD0_BACK: case K_PAD0_START: key = K_ESCAPE; break;
+	default: break;
+	}
+
+	if ( down && JP_OptKey( key ) ) {
+		return;
+	}
+
+	/* JP: save/load screens: left stick and d-pad up/down select
+	   the file in the list box. The list box handler normally
+	   requires the mouse cursor inside it, so force it and give
+	   it focus. A runs the list box double-click action
+	   (load/save). Search every visible menu, not just the
+	   focused one: the in-game load/save menus stack on top of
+	   the pause menu, and Menu_GetFocused() can return the
+	   pause menu (which has no list box), so the selection
+	   never reached the file list. The focused menu is checked
+	   first. */
+	if ( down && ( origKey == K_PAD0_LEFTSTICK_UP ||
+	     origKey == K_PAD0_LEFTSTICK_DOWN ||
+	     origKey == K_PAD0_DPAD_UP ||
+	     origKey == K_PAD0_DPAD_DOWN || key == K_ENTER ) ) {
+		int m, j;
+		for ( m = -1; m < menuCount; m++ ) {
+			menuDef_t *lm = ( m < 0 ) ? menu : &Menus[m];
+			if ( !lm || ( m >= 0 && lm == menu ) ) continue;
+			if ( !( lm->window.flags & WINDOW_VISIBLE ) ) continue;
+			for ( j = 0; j < lm->itemCount; j++ ) {
+				itemDef_t *lb = lm->items[j];
+				if ( lb->type == ITEM_TYPE_LISTBOX &&
+				     lb->window.name &&
+				     !Q_stricmp( lb->window.name, "savegamelist" ) &&
+				     ( lb->window.flags & WINDOW_VISIBLE ) &&
+				     !( lb->window.flags & WINDOW_DECORATION ) ) {
+					if ( key == K_ENTER ) {
+						/* JP: no files: A must not run load/save */
+						if ( DC->feederCount( lb->special ) <= 0 ) return;
+						if ( lb->window.flags & WINDOW_HASFOCUS ) {
+							listBoxDef_t *listPtr = (listBoxDef_t*)lb->typeData;
+							if ( listPtr && listPtr->doubleClick ) {
+								Item_RunScript( lb, listPtr->doubleClick );
+								return;
+							}
+						}
+						continue;
+					}
+					JP_OptFocus( lm, lb );
+					Item_ListBox_HandleKey( lb, key, qtrue, qtrue );
+					return;
+				}
+			}
+		}
 	}
 
 	if ( g_editingField && down ) {
@@ -3189,7 +3892,43 @@ void Menu_HandleKey( menuDef_t *menu, int key, qboolean down ) {
 		}
 		break;
 
-	case K_TAB:
+	case K_PAD0_LEFTSHOULDER:
+		/* JP: LB = previous, RB = next (pause/main menus).
+		   Both used to fall into the Tab case and move right. */
+		Menu_SetPrevCursorItem( menu );
+		break;
+	case K_PAD0_RIGHTSHOULDER:
+		Menu_SetNextCursorItem( menu );
+		break;
+	case K_TAB: {
+		/* JP: options screens stack two menus (tab bar + page); keys
+		   only reach the focused one, so Tab cycles visible menus. */
+		int visible = 0, start = -1, j;
+		for ( j = 0; j < menuCount; j++ ) {
+			if ( Menus[j].window.flags & WINDOW_VISIBLE ) {
+				visible++;
+				if ( &Menus[j] == menu ) {
+					start = j;
+				}
+			}
+		}
+		if ( visible > 1 && start >= 0 ) {
+			for ( j = 1; j <= menuCount; j++ ) {
+				menuDef_t *next = &Menus[( start + j ) % menuCount];
+				if ( next != menu && ( next->window.flags & WINDOW_VISIBLE ) ) {
+					int k; for ( k = 0; k < menuCount; k++ ) Menus[k].window.flags &= ~WINDOW_HASFOCUS;
+					next->window.flags |= WINDOW_HASFOCUS;
+					if ( !Menu_GetFocusedItem( next ) ) {
+						Menu_SetNextCursorItem( next );
+					}
+					break;
+				}
+			}
+		} else {
+			Menu_SetNextCursorItem( menu );
+		}
+		break;
+	}
 	case K_KP_DOWNARROW:
 	case K_DOWNARROW:
 	case K_RIGHTARROW:
@@ -3312,11 +4051,15 @@ void Item_TextColor( itemDef_t *item, vec4_t *newColor ) {
 	Fade( &item->window.flags, &item->window.foreColor[3], parent->fadeClamp, &item->window.nextTime, parent->fadeCycle, qtrue, parent->fadeAmount );
 
 	if ( item->window.flags & WINDOW_HASFOCUS ) {
-		lowLight[0] = 0.8 * parent->focusColor[0];
-		lowLight[1] = 0.8 * parent->focusColor[1];
-		lowLight[2] = 0.8 * parent->focusColor[2];
-		lowLight[3] = 0.8 * parent->focusColor[3];
-		LerpColor( parent->focusColor,lowLight,*newColor,0.5 + 0.5 * sin( DC->realTime / PULSE_DIVISOR ) );
+		/* JP: force orange at draw time; main/play/setup/load menus
+		   define a near-white focusColor and parse-time replacement
+		   did not take effect on the main menu in practice. */
+		vec4_t focus = { 1.0f, 0.75f, 0.0f, 1.0f };
+		lowLight[0] = 0.8 * focus[0];
+		lowLight[1] = 0.8 * focus[1];
+		lowLight[2] = 0.8 * focus[2];
+		lowLight[3] = 0.8 * focus[3];
+		LerpColor( focus,lowLight,*newColor,0.5 + 0.5 * sin( DC->realTime / PULSE_DIVISOR ) );
 	} else if ( item->textStyle == ITEM_TEXTSTYLE_BLINK && !( ( DC->realTime / BLINK_DIVISOR ) & 1 ) ) {
 		lowLight[0] = 0.8 * item->window.foreColor[0];
 		lowLight[1] = 0.8 * item->window.foreColor[1];
@@ -3988,8 +4731,12 @@ qboolean Item_Bind_HandleKey( itemDef_t *item, int key, qboolean down ) {
 				|| key == K_ENTER || key == K_KP_ENTER || key == K_JOY1 || key == K_JOY2 || key == K_JOY3 || key == K_JOY4)) {
 			g_waitingForKey = qtrue;
 			g_bindItem = item;
+			return qtrue;
 		}
-		return qtrue;
+		/* JP: do not swallow navigation keys (arrows/Tab from the
+		   keyboard or the gamepad d-pad); returning qtrue here
+		   trapped focus on bind items in the controls pages. */
+		return qfalse;
 	}
 	else
 	{
@@ -4659,6 +5406,19 @@ menuDef_t *Menu_GetFocused( void ) {
 	int i;
 	for ( i = 0; i < menuCount; i++ ) {
 		if ( Menus[i].window.flags & WINDOW_HASFOCUS && Menus[i].window.flags & WINDOW_VISIBLE ) {
+			return &Menus[i];
+		}
+	}
+	/* JP: no menu has focus (options pages can end up this way after
+	   mouse clicks); fall back to the last visible menu and focus it,
+	   otherwise _UI_KeyEvent drops the UI catcher and every
+	   keyboard/gamepad key is lost. */
+	for ( i = menuCount - 1; i >= 0; i-- ) {
+		if ( Menus[i].window.flags & WINDOW_VISIBLE ) {
+			Menus[i].window.flags |= WINDOW_HASFOCUS;
+			if ( !Menu_GetFocusedItem( &Menus[i] ) ) {
+				Menu_SetNextCursorItem( &Menus[i] );
+			}
 			return &Menus[i];
 		}
 	}
@@ -6162,6 +6922,16 @@ qboolean MenuParse_focuscolor( itemDef_t *item, int handle ) {
 		}
 		menu->focusColor[i]  = f;
 	}
+	/* JP: some menus (main/play/setup/load) define a near-white focus
+	   color, indistinguishable from the normal white text; the pulse
+	   then looks like plain blinking. Use the orange focus color the
+	   other menus use. */
+	if ( menu->focusColor[0] > 0.8f && menu->focusColor[1] > 0.8f && menu->focusColor[2] > 0.8f ) {
+		menu->focusColor[0] = 1.0f;
+		menu->focusColor[1] = 0.75f;
+		menu->focusColor[2] = 0.0f;
+		menu->focusColor[3] = 1.0f;
+	}
 	return qtrue;
 }
 
@@ -6444,6 +7214,7 @@ int Menu_Count( void ) {
 }
 
 void Menu_PaintAll( void ) {
+	JP_OptTick();
 	int i;
 	if ( captureFunc ) {
 		captureFunc( captureData );

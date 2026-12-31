@@ -4168,9 +4168,22 @@ static void UI_LoadSavegames( char *dir ) {
 		// sort it
 		UI_SavegameSort( 0, qtrue );
 
-		// set current selection
-//		i = UI_SavegameIndexFromName(ui_savegameName.string);
-//		Menu_SetFeederSelection(NULL, FEEDER_SAVEGAMES, i, NULL);
+		// JP: always start from the first file at the top
+		// (also covers a single file; sort had re-selected
+		// whatever was selected last time)
+		if ( uiInfo.savegameCount > 0 ) {
+			UI_FeederSelection( FEEDER_SAVEGAMES, 0 );
+			JP_ResetSavegameListFocus();
+		} else {
+			trap_Cvar_Set( "ui_savegameName", "" );
+			trap_Cvar_Set( "ui_savegameInfo", "(no savegames)" );
+			JP_ResetSavegameListFocus();
+		}
+	} else {
+		// JP: no savegames at all: clear any stale selection
+		trap_Cvar_Set( "ui_savegameName", "" );
+		trap_Cvar_Set( "ui_savegameInfo", "(no savegames)" );
+		JP_ResetSavegameListFocus();
 	}
 }
 
@@ -7227,7 +7240,13 @@ void _UI_KeyEvent( int key, qboolean down ) {
 	if ( Menu_Count() > 0 ) {
 		menuDef_t *menu = Menu_GetFocused();
 		if ( menu ) {
-			if ( key == K_ESCAPE && down && !Menus_AnyFullScreenVisible() ) {
+			if ( key == K_ESCAPE && down && !Menus_AnyFullScreenVisible() &&
+			     !JP_OptHierarchyActive() ) {
+				/* JP: in-game options pages are not full-screen, so
+				   B/ESC used to close every menu and drop straight
+				   back into the game, skipping the hierarchy levels.
+				   Route it to Menu_HandleKey so B steps back one
+				   level (settings -> sub tab -> pause bar -> game). */
 				Menus_CloseAll();
 			} else {
 				Menu_HandleKey( menu, key, down );
@@ -7295,6 +7314,21 @@ _UI_GetActiveMenu
 ==============
 */
 uiMenuCommand_t _UI_GetActiveMenu( void ) {
+	/* JP: menutype is not reset when a game is loaded from the
+	   top menu (it stays UIMENU_MAIN with no menu visible), and
+	   the client then treated a menu as being up, so the pad
+	   Start button could not open the pause menu until ESC had
+	   cycled the menus once. Report NONE when nothing is
+	   actually focused/visible. Briefing is not exempt: it is
+	   shown without KEYCATCH_UI, but Menu_GetFocused() falls
+	   back to any visible menu, so a visible briefing still
+	   reports BRIEFING, while a stale BRIEFING left over after
+	   loading a game (no menu visible) reports NONE instead of
+	   swallowing pad keys in the client. */
+	if ( menutype != UIMENU_NONE &&
+	     Menu_Count() > 0 && !Menu_GetFocused() ) {
+		return UIMENU_NONE;
+	}
 	return menutype;
 }
 
@@ -7395,6 +7429,10 @@ void _UI_SetActiveMenu( uiMenuCommand_t menu ) {
 
 		case UIMENU_INGAME:
 			if ( trap_Cvar_VariableValue( "savegame_loading" ) ) {
+				/* JP: menutype was already set above; leaving
+				   it at INGAME with no menu shown made the
+				   client think the pause menu was up. */
+				menutype = UIMENU_NONE;
 				return;
 			}
 			trap_Cvar_Set( "cl_paused", "1" );

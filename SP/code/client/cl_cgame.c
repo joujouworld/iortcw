@@ -1129,6 +1129,13 @@ void CL_FirstSnapshot( void ) {
 	}
 	clc.state = CA_ACTIVE;
 
+	/* JP: a camera cutscene from before a top-menu load left
+	   cl.cameraMode set in the new game, which ate menu keys
+	   (pad Start did nothing until ESC interrupted the stale
+	   camera). A scripted camera in the new level turns it
+	   back on via CG_STARTCAMERA. */
+	cl.cameraMode = qfalse;
+
 	// set the timedelta so we are exactly on this first frame
 	cl.serverTimeDelta = cl.snap.serverTime - cls.realtime;
 	cl.oldServerTime = cl.snap.serverTime;

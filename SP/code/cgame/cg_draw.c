@@ -2411,7 +2411,10 @@ static void CG_DrawCrosshair( void ) {
 	friendInSights = (qboolean)( cg.snap->ps.serverCursorHint == HINT_PLYR_FRIEND );  //----(SA)	added
 
 	// red crosshair when an enemy is in the sights
-	enemyInSights = (qboolean)( cg.snap->ps.serverCursorHint == HINT_PLYR_ENEMY );
+	// NOTE: do not trust serverCursorHint here; it can stay set on a
+	// corpse after the enemy is shot, leaving the crosshair red.
+	// Use only the trace below, which excludes EF_DEAD entities.
+	enemyInSights = qfalse;
 	if ( !enemyInSights ) {
 		int i;
 		for ( i = 0; i < MAX_GENTITIES; i++ ) {
@@ -2430,7 +2433,10 @@ static void CG_DrawCrosshair( void ) {
 			dot = DotProduct( dir, cg.refdef.viewaxis[0] );
 			if ( dot < 0.9976f ) continue; // within about 3 degrees
 			CG_Trace( &tr, cg.refdef.vieworg, NULL, NULL, target, cg.snap->ps.clientNum, MASK_SHOT );
-			if ( tr.entityNum == i || tr.fraction > 0.8f ) { enemyInSights = qtrue; break; }
+			// require an actual hit on the enemy: fraction > 0.8 also
+			// fired for walls near/behind a (possibly dead) enemy,
+			// keeping the crosshair red after shooting it
+			if ( tr.entityNum == i ) { enemyInSights = qtrue; break; }
 		}
 	}
 
