@@ -7325,8 +7325,25 @@ uiMenuCommand_t _UI_GetActiveMenu( void ) {
 	   reports BRIEFING, while a stale BRIEFING left over after
 	   loading a game (no menu visible) reports NONE instead of
 	   swallowing pad keys in the client. */
-	if ( menutype != UIMENU_NONE &&
-	     Menu_Count() > 0 && !Menu_GetFocused() ) {
+	/* JP: briefing is the only menu shown without KEYCATCH_UI,
+	   and menutype is not reset when menus are closed by a
+	   script, EV_CLOSEMENU, ESC in _UI_KeyEvent, or a menu
+	   reload. Report BRIEFING only while the briefing menu
+	   itself is actually visible, even if some other menu is
+	   focused; a stale invisible briefing must not swallow
+	   pad keys in any client state (loading, cinematic, ...),
+	   not just in CA_ACTIVE. */
+	if ( menutype == UIMENU_BRIEFING ) {
+		menuDef_t *briefing = Menus_FindByName( "briefing" );
+		if ( !briefing ||
+		     !( briefing->window.flags & WINDOW_VISIBLE ) ) {
+			return UIMENU_NONE;
+		}
+	}
+	/* Menu_GetFocused() also returns NULL when no menus are
+	   loaded at all (Menu_Count() == 0, e.g. during a menu
+	   reload); that must report NONE too, not the stale type. */
+	if ( menutype != UIMENU_NONE && !Menu_GetFocused() ) {
 		return UIMENU_NONE;
 	}
 	return menutype;
@@ -7337,14 +7354,37 @@ uiMenuCommand_t _UI_GetActiveMenu( void ) {
 void _UI_SetActiveMenu( uiMenuCommand_t menu ) {
 	char buf[256];
 
+	/* JP: UIMENU_NONE must work even when no menus are loaded
+	   (Menu_Count() == 0 during a menu reload); otherwise a
+	   stale menutype such as BRIEFING survives the explicit
+	   close from cinematic start / disconnect. */
+	if ( menu == UIMENU_NONE ) {
+		menutype = UIMENU_NONE;
+		trap_Key_SetCatcher( trap_Key_GetCatcher() & ~KEYCATCH_UI );
+		trap_Key_ClearStates();
+		trap_Cvar_Set( "cl_paused", "0" );
+		if ( Menu_Count() > 0 ) {
+			Menus_CloseAll();
+		}
+		return;
+	}
+
 	// this should be the ONLY way the menu system is brought up
 	// enusure minumum menu data is cached
 	if ( Menu_Count() > 0 ) {
 		vec3_t v;
 		v[0] = v[1] = v[2] = 0;
 
-		if ( menu == UIMENU_BRIEFING && menutype == menu ) { // don't let briefing be set multiple times
-			return;
+		/* JP: only suppress a duplicate briefing while it is
+		   actually visible. A stale invisible BRIEFING (left
+		   over from a savegame load) used to block the next
+		   mission's briefing from ever being shown. */
+		if ( menu == UIMENU_BRIEFING && menutype == menu ) {
+			menuDef_t *briefing = Menus_FindByName( "briefing" );
+			if ( briefing &&
+			     ( briefing->window.flags & WINDOW_VISIBLE ) ) {
+				return;
+			}
 		}
 
 		menutype = menu;    //----(SA)	added
@@ -7481,7 +7521,11 @@ void _UI_SetActiveMenu( uiMenuCommand_t menu ) {
 
 		case UIMENU_BRIEFING:
 			Menus_CloseAll();
-			Menus_ActivateByName( "briefing" );
+			/* JP: if the briefing menu is missing, do not
+			   leave an invisible BRIEFING as the active menu. */
+			if ( !Menus_ActivateByName( "briefing" ) ) {
+				menutype = UIMENU_NONE;
+			}
 			return;
 
 			// NERVE - SMF

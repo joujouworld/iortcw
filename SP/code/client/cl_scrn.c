@@ -917,6 +917,21 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 			VM_Call( uivm, UI_DRAW_CONNECT_SCREEN, qtrue );
 			break;
 		case CA_ACTIVE:
+			/* JP: the briefing menu is activated while loading
+			   (CG_DrawInformation) and, on a savegame load, is
+			   never closed (no pregame menu follows). It is not
+			   painted in CA_ACTIVE without KEYCATCH_UI, but it
+			   stays the active menu, so the pad-key forwarding
+			   in CL_KeyDownEvent ate A/B (+moveup/+movedown)
+			   as ENTER/ESC until B had been pressed a few times
+			   to close it. Keyboard jump still worked. Close
+			   the stale briefing once play is active; a real
+			   mission-start briefing is the pregame menu, which
+			   sets KEYCATCH_UI. */
+			if ( uivm && !( Key_GetCatcher( ) & KEYCATCH_UI ) &&
+			     VM_Call( uivm, UI_GET_ACTIVE_MENU ) == UIMENU_BRIEFING ) {
+				VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_NONE );
+			}
 			// always supply STEREO_CENTER as vieworg offset is now done by the engine.
 			CL_CGameRendering( stereoFrame );
 			SCR_DrawDemoRecording();

@@ -852,16 +852,14 @@ static void CG_DrawStatusBar( void ) {
 	// health
 	//
 	value = ps->stats[STAT_HEALTH];
-	if ( value > 100 ) {
-		trap_R_SetColor( colors[3] );       // white
-	} else if ( value > 25 ) {
-		trap_R_SetColor( colors[0] );   // green
-	} else if ( value > 0 ) {
-		color = ( cg.time >> 8 ) & 1; // flash
-		trap_R_SetColor( colors[color] );
-	} else {
-		trap_R_SetColor( colors[1] );   // red
-	}
+
+	// Health colouring lives on the HP number (bottom left), not
+	// on the crosshair: white -> yellow -> orange -> red as health
+	// drops (CG_ColorForHealth, smooth gradient).  Note the old
+	// trap_R_SetColor before CG_DrawBigString2 had no effect, as
+	// that function forces white; use the colour variant.
+	CG_ColorForHealth( hcolor );
+	hcolor[3] = cg_hudAlpha.value;
 
 	// stretch the health up when taking damage
 //----(SA) Wolf statusbar change
@@ -869,11 +867,9 @@ static void CG_DrawStatusBar( void ) {
 	{
 		char printme[16];
 		Com_sprintf( printme, sizeof( printme ), "%d", value );
-		//CG_DrawBigString( 185, STATUSBARHEIGHT, printme, cg_hudAlpha.value );
-		CG_DrawBigString2( 16 + 23 + 43, STATUSBARHEIGHT, printme, cg_hudAlpha.value );
+		CG_DrawBigStringColor2( 16 + 23 + 43, STATUSBARHEIGHT, printme, hcolor );
 	}
 //----(SA) end
-	CG_ColorForHealth( hcolor );
 	trap_R_SetColor( hcolor );
 
 
@@ -2415,36 +2411,36 @@ static void CG_DrawCrosshair( void ) {
 	// corpse after the enemy is shot, leaving the crosshair red.
 	// Use only the trace below, which excludes EF_DEAD entities.
 	enemyInSights = qfalse;
-	if ( !enemyInSights ) {
-		int i;
-		for ( i = 0; i < MAX_GENTITIES; i++ ) {
-			centity_t *cent = &cg_entities[i];
-			vec3_t dir, target;
-			float dist, dot;
-			trace_t tr;
-			if ( !cent->currentValid || !cent->currentState.aiChar ) continue;
-			if ( cent->currentState.teamNum == cg.snap->ps.teamNum ) continue;
-			if ( cent->currentState.eFlags & EF_DEAD ) continue;
-			VectorCopy( cent->lerpOrigin, target );
-			target[2] += 48;
-			VectorSubtract( target, cg.refdef.vieworg, dir );
-			dist = VectorNormalize( dir );
-			if ( dist > 4000 ) continue;
-			dot = DotProduct( dir, cg.refdef.viewaxis[0] );
-			if ( dot < 0.9976f ) continue; // within about 3 degrees
-			CG_Trace( &tr, cg.refdef.vieworg, NULL, NULL, target, cg.snap->ps.clientNum, MASK_SHOT );
-			// require an actual hit on the enemy: fraction > 0.8 also
-			// fired for walls near/behind a (possibly dead) enemy,
-			// keeping the crosshair red after shooting it
-			if ( tr.entityNum == i ) { enemyInSights = qtrue; break; }
+	{
+		// Red only when the crosshair ray itself hits a live enemy.
+		// The previous test aimed at a single chest point
+		// (origin + 48) within ~4 degrees and traced to that point:
+		// for thin/leaning undead (skeletons in the crypt) that both
+		// fired while the ray passed beside the body (red staying on
+		// near a corpse) and missed when aiming at the head or legs
+		// at close range (angle to the chest point too large).
+		// A ray trace matches where a shot would actually hit, and a
+		// corpse in front blocks it (EF_DEAD is excluded below).
+		vec3_t end;
+		trace_t tr;
+		VectorMA( cg.refdef.vieworg, 4000.0f, cg.refdef.viewaxis[0], end );
+		CG_Trace( &tr, cg.refdef.vieworg, NULL, NULL, end, cg.snap->ps.clientNum, MASK_SHOT );
+		if ( tr.entityNum >= 0 && tr.entityNum < MAX_GENTITIES ) {
+			centity_t *cent = &cg_entities[tr.entityNum];
+			if ( cent->currentValid && cent->currentState.aiChar
+				&& cent->currentState.teamNum != cg.snap->ps.teamNum
+				&& !( cent->currentState.eFlags & EF_DEAD ) ) {
+				enemyInSights = qtrue;
+			}
 		}
 	}
 
 	{ static int lastEnemyTime = 0;
 	  if ( enemyInSights ) lastEnemyTime = cg.time;
-	  /* hold briefly to avoid flicker; a negative diff means cg.time
-	     rewound (checkpoint reload after death/failure), so release */
-	  else if ( cg.time - lastEnemyTime >= 0 && cg.time - lastEnemyTime < 300 ) enemyInSights = qtrue; }
+	  /* hold very briefly to avoid flicker on a thin target; a
+	     negative diff means cg.time rewound (checkpoint reload
+	     after death/failure), so release */
+	  else if ( cg.time - lastEnemyTime >= 0 && cg.time - lastEnemyTime < 100 ) enemyInSights = qtrue; }
 
 	// DHM - Nerve :: show reticle in limbo and spectator
 	if ( cgs.gametype >= GT_WOLF && ( ( cg.snap->ps.pm_flags & PMF_FOLLOW ) || cg.demoPlayback ) ) {
@@ -2542,18 +2538,21 @@ static void CG_DrawCrosshair( void ) {
 		return;
 	}
 
-	// set color based on health, red when an enemy is in the sights
+	// Red means only "enemy in the sights". Do not tint the
+	// crosshair by health here (cg_crosshairHealth): at low health
+	// CG_ColorForHealth makes it orange/red even with no enemy
+	// (e.g. health 44 -> RGB 1.0/0.47/0), which looks exactly like
+	// the enemy indication staying on.
 	if ( enemyInSights ) {
 		hcolor[0] = 1.0f;
 		hcolor[1] = 0.0f;
 		hcolor[2] = 0.0f;
 		hcolor[3] = 1.0f;
 		trap_R_SetColor( hcolor );
-	} else if ( cg_crosshairHealth.integer ) {
-		CG_ColorForHealth( hcolor );
-		trap_R_SetColor( hcolor );
 	} else {
-		trap_R_SetColor( NULL );
+		hcolor[0] = hcolor[1] = hcolor[2] = 1.0f;
+		hcolor[3] = cg_crosshairAlpha.value;
+		trap_R_SetColor( hcolor );
 	}
 
 	w = h = cg_crosshairSize.value;

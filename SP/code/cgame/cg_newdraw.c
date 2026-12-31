@@ -1060,6 +1060,7 @@ static void CG_DrawPlayerHealth( rectDef_t *rect, int font, float scale, vec4_t 
 	playerState_t   *ps;
 	int value;
 	char num[16];
+	vec4_t hcolor;
 
 	ps = &cg.snap->ps;
 
@@ -1074,9 +1075,15 @@ static void CG_DrawPlayerHealth( rectDef_t *rect, int font, float scale, vec4_t 
 		CG_DrawPic( rect->x, rect->y, rect->w, rect->h, shader );
 		trap_R_SetColor( NULL );
 	} else {
+		// Health colouring lives on the HP number (bottom left),
+		// not on the crosshair: white -> yellow -> orange -> red
+		// as health drops (CG_ColorForHealth, smooth gradient).
+		// Red on the crosshair then means only "enemy in sights".
+		CG_ColorForHealth( hcolor );
+		hcolor[3] = color[3];
 		Com_sprintf( num, sizeof( num ), "%i", value );
 		value = CG_Text_Width( num, font, scale, 0 );
-		CG_Text_Paint( rect->x + ( rect->w - value ) / 2, rect->y + rect->h, font, scale, color, num, 0, 0, textStyle );
+		CG_Text_Paint( rect->x + ( rect->w - value ) / 2, rect->y + rect->h, font, scale, hcolor, num, 0, 0, textStyle );
 	}
 }
 

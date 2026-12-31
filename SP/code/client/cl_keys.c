@@ -2272,7 +2272,13 @@ void CL_KeyDownEvent( int key, unsigned time )
 	   returned before the Start branch below could open the
 	   pause menu. Keyboard ESC cycled the menus once, after
 	   which Start worked. Start is handled below instead. */
+	/* JP: never forward in active play (except cutscenes): a
+	   stale briefing left over from loading ate A/B here, so
+	   jump/sneak did nothing right after loading a savegame
+	   until B had closed the invisible briefing. The real
+	   briefing is shown while loading / in cinematics. */
 	if ( key != K_PAD0_START &&
+	     ( clc.state != CA_ACTIVE || cl.cameraMode ) &&
 	     !( Key_GetCatcher( ) & KEYCATCH_UI ) && uivm && CL_PadMenuKey( key ) ) {
 		int am = VM_Call( uivm, UI_GET_ACTIVE_MENU );
 		if ( am == UIMENU_PREGAME || am == UIMENU_BRIEFING ) {
