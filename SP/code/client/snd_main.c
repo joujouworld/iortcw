@@ -88,6 +88,7 @@ S_StartSound
 */
 void S_StartSound( vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx )
 {
+	CL_JPSubtitle_OnStartSound( sfx );
 	if( si.StartSound ) {
 		si.StartSound( origin, entnum, entchannel, sfx );
 	}
@@ -100,6 +101,7 @@ S_StartSoundEx
 */
 void S_StartSoundEx( vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx, int flags )
 {
+	CL_JPSubtitle_OnStartSound( sfx );
 	if( si.StartSoundEx ) {
 		si.StartSoundEx( origin, entnum, entchannel, sfx, flags );
 	}
@@ -112,6 +114,7 @@ S_StartLocalSound
 */
 void S_StartLocalSound( sfxHandle_t sfx, int channelNum )
 {
+	CL_JPSubtitle_OnStartSound( sfx );
 	if( si.StartLocalSound ) {
 		si.StartLocalSound( sfx, channelNum );
 	}
@@ -124,6 +127,8 @@ S_StartBackgroundTrack
 */
 void S_StartBackgroundTrack( const char *intro, const char *loop )
 {
+	CL_JPSubtitle_OnStartName( intro );
+	CL_JPSubtitle_OnStartName( loop );
 	if( si.StartBackgroundTrack ) {
 		si.StartBackgroundTrack( intro, loop );
 	}
@@ -172,6 +177,7 @@ S_StartStreamingSound
 */
 void S_StartStreamingSound( const char *intro, const char *loop, int entityNum, int channel, int attenuation )
 {
+	CL_JPSubtitle_OnStartName( intro );
 	if( si.StartStreamingSound ) {
 		si.StartStreamingSound( intro, loop, entityNum, channel, attenuation );
 	}
@@ -210,6 +216,7 @@ S_RawSamples
 void S_RawSamples (int stream, int samples, int rate, int width, int channels,
 		   const byte *data, float volume, int entityNum)
 {
+	CL_JPSubtitle_OnRawSamples();
 	if(si.RawSamples)
 		si.RawSamples(stream, samples, rate, width, channels, data, volume, entityNum);
 }
@@ -364,7 +371,9 @@ S_RegisterSound
 sfxHandle_t	S_RegisterSound( const char *sample, qboolean compressed )
 {
 	if( si.RegisterSound ) {
-		return si.RegisterSound( sample, compressed );
+		sfxHandle_t handle = si.RegisterSound( sample, compressed );
+		CL_JPSubtitle_OnRegisterSound( handle, sample );
+		return handle;
 	} else {
 		return 0;
 	}

@@ -1615,6 +1615,8 @@ extern vmCvar_t cg_bobup;
 extern vmCvar_t cg_bobpitch;
 extern vmCvar_t cg_bobroll;
 extern vmCvar_t cg_crouchSway;
+extern vmCvar_t cg_jpSubtitles;
+extern vmCvar_t cg_jpSubDebug;
 extern vmCvar_t cg_swingSpeed;
 extern vmCvar_t cg_shadows;
 extern vmCvar_t cg_gibs;
@@ -2111,6 +2113,10 @@ void CG_ClearTrails( void );
 // Ridah, sound scripting
 int CG_SoundScriptPrecache( const char *name );
 qboolean CG_SoundPlaySoundScript( const char *name, vec3_t org, int entnum );
+void CG_JPSubtitle_OnRegisterSound( int handle, const char *name );
+void CG_JPSubtitle_OnStartSound( int handle );
+void CG_JPSubtitle_OnStartStreaming( const char *name );
+void CG_JPSubtitle_Draw( void );
 void CG_SoundPlayIndexedScript( int index, vec3_t org, int entnum );
 void CG_SoundInit( void );
 // done.

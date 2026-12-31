@@ -652,6 +652,10 @@ void CL_SaveConsoleHistory( void );
 //
 void    SCR_Init( void );
 void    SCR_UpdateScreen( void );
+void	CL_JPSubtitle_OnRegisterSound( int handle, const char *name );
+void	CL_JPSubtitle_OnStartSound( int handle );
+void	CL_JPSubtitle_OnStartName( const char *name );
+void	CL_JPSubtitle_OnRawSamples( void );
 
 void	SCR_DebugGraph (float value);
 

@@ -206,11 +206,14 @@ int trap_CM_LerpTag( orientation_t *tag, const refEntity_t *refent, const char *
 }
 
 void trap_S_StartLocalSound( sfxHandle_t sfx, int channelNum ) {
+	UI_JPSubtitle_OnStartSound( sfx );
 	syscall( UI_S_STARTLOCALSOUND, sfx, channelNum );
 }
 
 sfxHandle_t trap_S_RegisterSound( const char *sample ) {
-	return syscall( UI_S_REGISTERSOUND, sample );
+	sfxHandle_t handle = syscall( UI_S_REGISTERSOUND, sample );
+	UI_JPSubtitle_OnRegisterSound( handle, sample );
+	return handle;
 }
 
 //----(SA)	added (already in cg)
@@ -404,6 +407,7 @@ void trap_S_StopBackgroundTrack( void ) {
 }
 
 void trap_S_StartBackgroundTrack( const char *intro, const char *loop, int fadeupTime ) {
+	UI_JPSubtitle_OnStartStreaming( intro );
 	syscall( UI_S_STARTBACKGROUNDTRACK, intro, loop, fadeupTime );
 }
 

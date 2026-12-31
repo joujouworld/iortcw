@@ -446,6 +446,391 @@ void SCR_DrawDebugGraph( void ) {
 
 //=============================================================================
 
+
+/*
+===========================================================================
+Japanese subtitles, exe side.
+
+The cgame/UI VMs are not refreshed during cinematics (CA_CINEMATIC only
+draws the movie), so subtitles are looked up in the sound entry points
+(snd_main.c) and drawn here in SCR_DrawScreenField, which runs every
+frame in every client state.
+
+Data: text/jpsubtitles.dat inside sp_pak9.pk3, produced on the user's PC
+by convert_jp.ps1 from their own copy of higesho's patch; no translation
+data is shipped with this engine.
+Format: u32 count, count * { u32 hash, u32 offset, u32 duration_ms },
+NUL-terminated UTF-8 strings, lines separated by '\n'. Hash is FNV-1a 32
+over the sound name, lowercased, '\\' -> '/'. Records sorted by hash.
+===========================================================================
+*/
+#include "../jp_text.h"
+
+#define JP_SUB_MAX_DATA ( 256 * 1024 )
+#define JP_SUB_MAX_SFX  8192
+
+static byte jpSubData[JP_SUB_MAX_DATA];
+static int jpSubCount = 0;
+static int jpSubNextLoadTry = 0;
+static char jpSubSfxName[JP_SUB_MAX_SFX][96];
+static char jpSubLastName[128] = "(none)";
+static int jpSubLookups = 0;
+static int jpSubHits = 0;
+static int jpSubLastHit = 0;
+static int jpSubRawCalls = 0;
+static const char *jpSubText = NULL;
+static int jpSubStartMs = 0;
+static int jpSubDurationMs = 0;
+static unsigned int jpSubCurrentHash = 0;
+static qhandle_t jpSubShader = 0;
+static cvar_t *cl_jpSubtitles;
+static cvar_t *cl_jpSubDebug;
+
+static unsigned int CL_JPSubRead32( const byte *p ) {
+	return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ) |
+	       ( (unsigned int)p[2] << 16 ) | ( (unsigned int)p[3] << 24 );
+}
+
+static unsigned int CL_JPSubHash( const char *name ) {
+	unsigned int hash = 0x811c9dc5u;
+	const unsigned char *s = (const unsigned char *)name;
+	while ( *s ) {
+		unsigned char c = *s++;
+		if ( c == '\\' ) {
+			c = '/';
+		} else if ( c >= 'A' && c <= 'Z' ) {
+			c += 'a' - 'A';
+		}
+		hash = ( hash ^ c ) * 0x01000193u;
+	}
+	return hash;
+}
+
+static void CL_JPSubLoad( void ) {
+	void *buf = NULL;
+	long len;
+	int i, count;
+
+	if ( jpSubCount > 0 || cls.realtime < jpSubNextLoadTry ) {
+		return;
+	}
+	jpSubNextLoadTry = cls.realtime + 2000;
+	len = FS_ReadFile( "text/jpsubtitles.dat", &buf );
+	if ( len <= 4 || len > JP_SUB_MAX_DATA || !buf ) {
+		if ( buf ) {
+			FS_FreeFile( buf );
+		}
+		return;
+	}
+	count = (int)CL_JPSubRead32( (const byte *)buf );
+	if ( count <= 0 || 4 + count * 12 > len ) {
+		FS_FreeFile( buf );
+		return;
+	}
+	for ( i = 0; i < count; i++ ) {
+		const byte *rec = (const byte *)buf + 4 + i * 12;
+		if ( CL_JPSubRead32( rec + 4 ) >= (unsigned int)len ) {
+			FS_FreeFile( buf );
+			return;
+		}
+	}
+	memcpy( jpSubData, buf, len );
+	FS_FreeFile( buf );
+	jpSubCount = count;
+}
+
+static qboolean CL_JPSubLookup( unsigned int hash ) {
+	int lo, hi;
+	CL_JPSubLoad();
+	if ( !jpSubCount ) {
+		return qfalse;
+	}
+	lo = 0;
+	hi = jpSubCount - 1;
+	while ( lo <= hi ) {
+		int mid = ( lo + hi ) / 2;
+		const byte *rec = jpSubData + 4 + mid * 12;
+		unsigned int h = CL_JPSubRead32( rec );
+		if ( h == hash ) {
+			int now = cls.realtime;
+			/* do not restart the same line while it is showing
+			   (looping sounds retrigger every frame) */
+			if ( hash == jpSubCurrentHash && jpSubText &&
+			     now - jpSubStartMs < jpSubDurationMs ) {
+				return qtrue;
+			}
+			jpSubText = (const char *)( jpSubData + CL_JPSubRead32( rec + 4 ) );
+			jpSubDurationMs = (int)CL_JPSubRead32( rec + 8 );
+			if ( jpSubDurationMs < 1000 ) {
+				jpSubDurationMs = 1000;
+			}
+			jpSubStartMs = now;
+			jpSubCurrentHash = hash;
+			return qtrue;
+		} else if ( h < hash ) {
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return qfalse;
+}
+
+/* try the name as-is, then common variants (sound/ prefix, .wav, basename) */
+static qboolean CL_JPSubLookupName( const char *name ) {
+	char buf[MAX_QPATH];
+	int len;
+	const char *base;
+
+	if ( !name || !name[0] ) {
+		return qfalse;
+	}
+	if ( CL_JPSubLookup( CL_JPSubHash( name ) ) ) {
+		return qtrue;
+	}
+	len = strlen( name );
+	if ( len > 4 && !Q_stricmp( name + len - 4, ".wav" ) ) {
+		Q_strncpyz( buf, name, sizeof( buf ) );
+		buf[len - 4] = '\0';
+		if ( CL_JPSubLookup( CL_JPSubHash( buf ) ) ) {
+			return qtrue;
+		}
+	} else if ( len + 5 < (int)sizeof( buf ) ) {
+		Com_sprintf( buf, sizeof( buf ), "%s.wav", name );
+		if ( CL_JPSubLookup( CL_JPSubHash( buf ) ) ) {
+			return qtrue;
+		}
+	}
+	if ( !Q_stricmpn( name, "sound/", 6 ) ) {
+		if ( CL_JPSubLookupName( name + 6 ) ) {
+			return qtrue;
+		}
+	} else {
+		Com_sprintf( buf, sizeof( buf ), "sound/%s", name );
+		if ( CL_JPSubLookup( CL_JPSubHash( buf ) ) ) {
+			return qtrue;
+		}
+		len = strlen( buf );
+		if ( len > 4 && !Q_stricmp( buf + len - 4, ".wav" ) ) {
+			buf[len - 4] = '\0';
+			if ( CL_JPSubLookup( CL_JPSubHash( buf ) ) ) {
+				return qtrue;
+			}
+		} else if ( len + 5 < (int)sizeof( buf ) ) {
+			Com_sprintf( buf, sizeof( buf ), "sound/%s.wav", name );
+			if ( CL_JPSubLookup( CL_JPSubHash( buf ) ) ) {
+				return qtrue;
+			}
+		}
+	}
+	base = strrchr( name, '/' );
+	if ( base && base[1] && base + 1 != name ) {
+		if ( CL_JPSubLookup( CL_JPSubHash( base + 1 ) ) ) {
+			return qtrue;
+		}
+		Q_strncpyz( buf, base + 1, sizeof( buf ) );
+		len = strlen( buf );
+		if ( len > 4 && !Q_stricmp( buf + len - 4, ".wav" ) ) {
+			buf[len - 4] = '\0';
+			if ( CL_JPSubLookup( CL_JPSubHash( buf ) ) ) {
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+void CL_JPSubtitle_OnRegisterSound( int handle, const char *name ) {
+	if ( handle > 0 && handle < JP_SUB_MAX_SFX && name ) {
+		Q_strncpyz( jpSubSfxName[handle], name, sizeof( jpSubSfxName[handle] ) );
+	}
+}
+
+void CL_JPSubtitle_OnStartName( const char *name ) {
+	if ( !name || !name[0] ) {
+		return;
+	}
+	if ( cl_jpSubtitles && !cl_jpSubtitles->integer ) {
+		return;
+	}
+	jpSubLookups++;
+	Q_strncpyz( jpSubLastName, name, sizeof( jpSubLastName ) );
+	jpSubLastHit = CL_JPSubLookupName( name );
+	if ( jpSubLastHit ) {
+		jpSubHits++;
+	}
+}
+
+void CL_JPSubtitle_OnStartSound( int handle ) {
+	if ( handle > 0 && handle < JP_SUB_MAX_SFX && jpSubSfxName[handle][0] ) {
+		CL_JPSubtitle_OnStartName( jpSubSfxName[handle] );
+	}
+}
+
+void CL_JPSubtitle_OnRawSamples( void ) {
+	jpSubRawCalls++;
+}
+
+static int CL_JPSubLineChars( const char *s, int len ) {
+	int chars = 0, i = 0;
+	while ( i < len ) {
+		int bytes;
+		JP_DecodeUtf8( s + i, &bytes );
+		if ( bytes < 1 ) {
+			bytes = 1;
+		}
+		i += bytes;
+		chars++;
+	}
+	return chars;
+}
+
+static void CL_JPSubDrawLine( float x, float y, float size, const char *s, int len ) {
+	int i = 0;
+	/* Re-register every time: a map change / vid_restart clears the
+	   renderer's shader table, so a cached handle silently points at
+	   some other texture afterwards (coloured squares). Registering an
+	   existing shader is just a hash lookup. */
+	jpSubShader = re.RegisterShaderNoMip( "jpfont/p0" );
+	while ( i < len ) {
+		int bytes, cp;
+		cp = JP_DecodeUtf8( s + i, &bytes );
+		if ( bytes < 1 ) {
+			bytes = 1;
+		}
+		if ( cp < 128 ) {
+			if ( cp != ' ' ) {
+				/* shadow, then glyph, via the console charset */
+				vec4_t black = { 0, 0, 0, 1 };
+				vec4_t white = { 1, 1, 1, 1 };
+				re.SetColor( black );
+				SCR_DrawChar( (int)x + 1, (int)y + 1, size, cp );
+				re.SetColor( white );
+				SCR_DrawChar( (int)x, (int)y, size, cp );
+				re.SetColor( NULL );
+			}
+			x += size * 0.55f;
+		} else {
+			int idx = JP_GlyphIndex( cp );
+			if ( idx >= 0 && jpSubShader ) {
+				float cs = 48.0f / 2048.0f;
+				float u0 = ( idx % 42 ) * cs, v0 = ( idx / 42 ) * cs;
+				float ax = x, ay = y, aw = size, ah = size;
+				vec4_t black = { 0, 0, 0, 1 };
+				vec4_t white = { 1, 1, 1, 1 };
+				SCR_AdjustFrom640( &ax, &ay, &aw, &ah );
+				re.SetColor( black );
+				re.DrawStretchPic( ax + 2, ay + 2, aw, ah, u0, v0, u0 + cs, v0 + cs, jpSubShader );
+				re.SetColor( white );
+				re.DrawStretchPic( ax, ay, aw, ah, u0, v0, u0 + cs, v0 + cs, jpSubShader );
+				re.SetColor( NULL );
+			}
+			x += size;
+		}
+		i += bytes;
+	}
+}
+
+static void CL_JPSubtitle_Draw( void ) {
+	int now, elapsed, totalLines, showLines, i;
+	const char *s;
+	float size, lineHeight, y;
+
+	CL_JPSubLoad();
+	if ( cl_jpSubDebug && cl_jpSubDebug->integer ) {
+		char dbg[256];
+		vec4_t dbgBg = { 0.0f, 0.0f, 0.0f, 0.7f };
+		Com_sprintf( dbg, sizeof( dbg ),
+			"JPSubEXE count=%i lookups=%i hits=%i lastHit=%i raw=%i state=%i last=%s",
+			jpSubCount, jpSubLookups, jpSubHits, jpSubLastHit,
+			jpSubRawCalls, (int)clc.state, jpSubLastName );
+		SCR_FillRect( 0, 0, 640, 14, dbgBg );
+		SCR_DrawStringExt( 4, 3, 8, dbg, g_color_table[3], qtrue, qtrue );
+	}
+	if ( !jpSubText || ( cl_jpSubtitles && !cl_jpSubtitles->integer ) ) {
+		return;
+	}
+	now = cls.realtime;
+	elapsed = now - jpSubStartMs;
+	if ( elapsed < 0 || elapsed > jpSubDurationMs + 400 ) {
+		jpSubText = NULL;
+		jpSubCurrentHash = 0;
+		return;
+	}
+
+	/* reveal lines progressively over the duration, weighted by length */
+	totalLines = 1;
+	for ( s = jpSubText; *s; s++ ) {
+		if ( *s == '\n' ) {
+			totalLines++;
+		}
+	}
+	showLines = totalLines;
+	if ( totalLines > 1 && elapsed < jpSubDurationMs ) {
+		int totalChars = 0, acc = 0;
+		for ( s = jpSubText; *s; s++ ) {
+			if ( *s != '\n' ) {
+				totalChars++;
+			}
+		}
+		showLines = 1;
+		s = jpSubText;
+		for ( i = 0; i < totalLines - 1; i++ ) {
+			int lineChars = 0;
+			while ( *s && *s != '\n' ) {
+				lineChars++;
+				s++;
+			}
+			if ( *s == '\n' ) {
+				s++;
+			}
+			acc += lineChars;
+			if ( totalChars > 0 &&
+			     elapsed * totalChars >= jpSubDurationMs * acc ) {
+				showLines = i + 2;
+			} else {
+				break;
+			}
+		}
+	}
+
+	size = 18.0f;
+	s = jpSubText;
+	for ( i = 0; i < showLines; i++ ) {
+		int l = 0, chars;
+		while ( s[l] && s[l] != '\n' ) {
+			l++;
+		}
+		chars = CL_JPSubLineChars( s, l );
+		if ( chars > 0 && chars * size > 600.0f ) {
+			size = 600.0f / chars;
+		}
+		s += l;
+		if ( *s == '\n' ) {
+			s++;
+		}
+	}
+	lineHeight = size * 1.3f;
+	y = 462.0f - showLines * lineHeight;
+	s = jpSubText;
+	for ( i = 0; i < showLines; i++ ) {
+		int l = 0, chars;
+		float w;
+		while ( s[l] && s[l] != '\n' ) {
+			l++;
+		}
+		chars = CL_JPSubLineChars( s, l );
+		w = chars * size;
+		CL_JPSubDrawLine( ( 640.0f - w ) / 2.0f, y, size, s, l );
+		y += lineHeight;
+		s += l;
+		if ( *s == '\n' ) {
+			s++;
+		}
+	}
+}
+
+
 /*
 ==================
 SCR_Init
@@ -457,6 +842,9 @@ void SCR_Init( void ) {
 	cl_graphheight = Cvar_Get( "graphheight", "32", CVAR_CHEAT );
 	cl_graphscale = Cvar_Get( "graphscale", "1", CVAR_CHEAT );
 	cl_graphshift = Cvar_Get( "graphshift", "0", CVAR_CHEAT );
+
+	cl_jpSubtitles = Cvar_Get( "cg_jpSubtitles", "1", CVAR_ARCHIVE );
+	cl_jpSubDebug = Cvar_Get( "cg_jpSubDebug", "0", 0 );
 
 	scr_initialized = qtrue;
 }
@@ -543,6 +931,10 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 	if ( Key_GetCatcher( ) & KEYCATCH_UI && uivm ) {
 		VM_Call( uivm, UI_REFRESH, cls.realtime );
 	}
+
+	// Japanese subtitles draw in every state (incl. cinematic,
+	// where neither cgame nor UI is refreshed)
+	CL_JPSubtitle_Draw();
 
 	// console draws next
 	Con_DrawConsole();

@@ -329,7 +329,7 @@ static void CG_DrawJPChar( int x, int y, int width, int height, int code ) {
 	float ax = x, ay = y, aw = width * 2, ah = height;
 	float cs = 48.0f / 2048.0f, u0, v0;
 	if ( idx < 0 ) return;
-	if ( !jpShader ) jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" );
+	jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" ); /* re-register: handle invalid after map change */
 	CG_AdjustFrom640( &ax, &ay, &aw, &ah );
 	u0 = ( idx % 42 ) * cs; v0 = ( idx / 42 ) * cs;
 	trap_R_DrawStretchPic( ax, ay, aw, ah, u0, v0, u0 + cs, v0 + cs, jpShader );

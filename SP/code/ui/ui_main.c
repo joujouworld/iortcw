@@ -435,7 +435,7 @@ void Text_Paint( float x, float y, int font, float scale, vec4_t color, const ch
 				int bytes, idx;
 				float jpSize = fnt->glyphs['M'].pitch;
 				static qhandle_t jpShader = 0;
-				if ( !jpShader ) jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" );
+				jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" ); /* re-register: handle invalid after map change */
 				idx = JP_GlyphIndex( JP_DecodeUtf8( s, &bytes ) );
 				if ( idx >= 0 ) {
 					float cs = 48.0f / 2048.0f;
@@ -489,6 +489,293 @@ void Text_Paint( float x, float y, int font, float scale, vec4_t color, const ch
 			}
 		}
 		trap_R_SetColor( NULL );
+	}
+}
+
+#define JP_SUB_MAX_DATA   ( 256 * 1024 )
+#define JP_SUB_MAX_SFX    4096
+
+static byte jpSubData[JP_SUB_MAX_DATA];
+static int jpSubCount = 0;
+static qboolean jpSubLoaded = qfalse;
+static unsigned int jpSubSfxHash[JP_SUB_MAX_SFX];
+static char jpSubSfxName[JP_SUB_MAX_SFX][64];
+static char jpSubLastName[128] = "(none)";
+static int jpSubLookups = 0;
+static int jpSubHits = 0;
+static int jpSubLastHit = 0;
+
+static const char *jpSubText = NULL;
+static int jpSubStartMs = 0;
+static int jpSubDurationMs = 0;
+static unsigned int jpSubCurrentHash = 0;
+
+static unsigned int UI_JPSubRead32( const byte *p ) {
+	return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ) |
+	       ( (unsigned int)p[2] << 16 ) | ( (unsigned int)p[3] << 24 );
+}
+
+static unsigned int UI_JPSubHash( const char *name ) {
+	unsigned int hash = 0x811c9dc5u;
+	const unsigned char *s = (const unsigned char *)name;
+	while ( *s ) {
+		unsigned char c = *s++;
+		if ( c == '\\' ) {
+			c = '/';
+		} else if ( c >= 'A' && c <= 'Z' ) {
+			c += 'a' - 'A';
+		}
+		hash = ( hash ^ c ) * 0x01000193u;
+	}
+	return hash;
+}
+
+static void UI_JPSubLoad( void ) {
+	fileHandle_t f;
+	int len, i;
+
+	jpSubLoaded = qtrue;
+	jpSubCount = 0;
+
+	len = trap_FS_FOpenFile( "text/jpsubtitles.dat", &f, FS_READ );
+	if ( len <= 4 || len > JP_SUB_MAX_DATA ) {
+		if ( len > 0 ) {
+			trap_FS_FCloseFile( f );
+		}
+		return;
+	}
+	trap_FS_Read( jpSubData, len, f );
+	trap_FS_FCloseFile( f );
+
+	jpSubCount = (int)UI_JPSubRead32( jpSubData );
+	if ( jpSubCount <= 0 || 4 + jpSubCount * 12 > len ) {
+		jpSubCount = 0;
+		return;
+	}
+	/* validate offsets */
+	for ( i = 0; i < jpSubCount; i++ ) {
+		const byte *rec = jpSubData + 4 + i * 12;
+		unsigned int off = UI_JPSubRead32( rec + 4 );
+		if ( off >= (unsigned int)len ) {
+			jpSubCount = 0;
+			return;
+		}
+	}
+}
+
+static qboolean UI_JPSubLookup( unsigned int hash ) {
+	int lo, hi;
+
+	if ( !jpSubLoaded ) {
+		UI_JPSubLoad();
+	}
+	if ( !jpSubCount ) {
+		return qfalse;
+	}
+	lo = 0;
+	hi = jpSubCount - 1;
+	while ( lo <= hi ) {
+		int mid = ( lo + hi ) / 2;
+		const byte *rec = jpSubData + 4 + mid * 12;
+		unsigned int h = UI_JPSubRead32( rec );
+		if ( h == hash ) {
+			int now = trap_Milliseconds();
+			/* ignore immediate retrigger of the same line */
+			if ( hash == jpSubCurrentHash && jpSubText &&
+			     now - jpSubStartMs < 500 ) {
+				return qtrue;
+			}
+			jpSubText = (const char *)( jpSubData + UI_JPSubRead32( rec + 4 ) );
+			jpSubDurationMs = (int)UI_JPSubRead32( rec + 8 );
+			if ( jpSubDurationMs < 1000 ) {
+				jpSubDurationMs = 1000;
+			}
+			jpSubStartMs = now;
+			jpSubCurrentHash = hash;
+			return qtrue;
+		} else if ( h < hash ) {
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return qfalse;
+}
+
+/* try the name as-is, then common variants, in case the registered
+   name differs from the name the table was built with */
+static void UI_JPSubLookupName( const char *name ) {
+	char buf[MAX_QPATH];
+	int len;
+
+	if ( !name || !name[0] || !ui_jpSubtitles.integer ) {
+		return;
+	}
+	if ( UI_JPSubLookup( UI_JPSubHash( name ) ) ) {
+		return;
+	}
+	len = strlen( name );
+	if ( len > 4 && !Q_stricmp( name + len - 4, ".wav" ) ) {
+		Q_strncpyz( buf, name, sizeof( buf ) );
+		buf[len - 4] = '\0';
+		if ( UI_JPSubLookup( UI_JPSubHash( buf ) ) ) {
+			return;
+		}
+	} else if ( len + 5 < (int)sizeof( buf ) ) {
+		Com_sprintf( buf, sizeof( buf ), "%s.wav", name );
+		if ( UI_JPSubLookup( UI_JPSubHash( buf ) ) ) {
+			return;
+		}
+	}
+	if ( !Q_stricmpn( name, "sound/", 6 ) ) {
+		if ( UI_JPSubLookup( UI_JPSubHash( name + 6 ) ) ) {
+			return;
+		}
+	}
+}
+
+void UI_JPSubtitle_OnRegisterSound( int handle, const char *name ) {
+	if ( handle > 0 && handle < JP_SUB_MAX_SFX && name ) {
+		jpSubSfxHash[handle] = UI_JPSubHash( name );
+		Q_strncpyz( jpSubSfxName[handle], name, sizeof( jpSubSfxName[handle] ) );
+	}
+}
+
+void UI_JPSubtitle_OnStartSound( int handle ) {
+	if ( !ui_jpSubtitles.integer ) {
+		return;
+	}
+	if ( handle > 0 && handle < JP_SUB_MAX_SFX && jpSubSfxHash[handle] ) {
+		const char *before = jpSubText;
+		jpSubLookups++;
+		Q_strncpyz( jpSubLastName, jpSubSfxName[handle], sizeof( jpSubLastName ) );
+		UI_JPSubLookupName( jpSubSfxName[handle] );
+		jpSubLastHit = ( jpSubText && jpSubText != before );
+		if ( jpSubLastHit ) { jpSubHits++; }
+	}
+}
+
+void UI_JPSubtitle_OnStartStreaming( const char *name ) {
+	const char *before = jpSubText;
+	if ( name && name[0] ) {
+		jpSubLookups++;
+		Q_strncpyz( jpSubLastName, name, sizeof( jpSubLastName ) );
+	}
+	UI_JPSubLookupName( name );
+	jpSubLastHit = ( jpSubText && jpSubText != before );
+	if ( jpSubLastHit ) { jpSubHits++; }
+}
+
+void UI_JPSubtitle_Draw( void ) {
+	return; /* exe-side subtitle draw (cl_scrn.c) handles all states incl. cinematic */
+	int now, elapsed, totalLines, showLines, i;
+	const char *s;
+	float scale, lineHeight, y;
+	vec4_t color = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	if ( !jpSubLoaded ) {
+		UI_JPSubLoad();
+	}
+	if ( ui_jpSubDebug.integer ) {
+		char dbg[256];
+		vec4_t dbgColor = { 1.0f, 1.0f, 0.0f, 1.0f };
+		Com_sprintf( dbg, sizeof( dbg ),
+			"JPSubUI count=%i lookups=%i hits=%i lastHit=%i last=%s",
+			jpSubCount, jpSubLookups, jpSubHits, jpSubLastHit, jpSubLastName );
+		Text_Paint( 8, 44, 0, 0.22f, dbgColor, dbg, 0, 0,
+		            ITEM_TEXTSTYLE_SHADOWEDMORE );
+	}
+	if ( !jpSubText || !ui_jpSubtitles.integer ) {
+		return;
+	}
+	now = trap_Milliseconds();
+	elapsed = now - jpSubStartMs;
+	if ( elapsed < 0 || elapsed > jpSubDurationMs + 400 ) {
+		jpSubText = NULL;
+		jpSubCurrentHash = 0;
+		return;
+	}
+
+	/* count lines; reveal them progressively over the duration,
+	   weighted by line length (same idea as the original patch) */
+	totalLines = 1;
+	for ( s = jpSubText; *s; s++ ) {
+		if ( *s == '\n' ) {
+			totalLines++;
+		}
+	}
+	showLines = totalLines;
+	if ( totalLines > 1 && elapsed < jpSubDurationMs ) {
+		int totalChars = 0, acc = 0;
+		for ( s = jpSubText; *s; s++ ) {
+			if ( *s != '\n' ) {
+				totalChars++;
+			}
+		}
+		showLines = 1;
+		s = jpSubText;
+		for ( i = 0; i < totalLines - 1; i++ ) {
+			int lineChars = 0;
+			while ( *s && *s != '\n' ) {
+				lineChars++;
+				s++;
+			}
+			if ( *s == '\n' ) {
+				s++;
+			}
+			acc += lineChars;
+			if ( totalChars > 0 &&
+			     elapsed * totalChars >= jpSubDurationMs * acc ) {
+				showLines = i + 2;
+			} else {
+				break;
+			}
+		}
+	}
+
+	scale = 0.32f;
+	/* shrink to fit the widest line */
+	s = jpSubText;
+	for ( i = 0; i < showLines; i++ ) {
+		char line[512];
+		int l = 0, w;
+		while ( s[l] && s[l] != '\n' && l < (int)sizeof( line ) - 1 ) {
+			line[l] = s[l];
+			l++;
+		}
+		line[l] = '\0';
+		w = Text_Width( line, 0, scale, 0 );
+		if ( w > 600 ) {
+			scale *= 600.0f / w;
+		}
+		s += l;
+		if ( *s == '\n' ) {
+			s++;
+		}
+	}
+	lineHeight = Text_Width( "\xe3\x81\x82", 0, scale, 0 ) * 1.3f;
+	if ( lineHeight < 10 ) {
+		lineHeight = 10;
+	}
+
+	y = 462 - showLines * lineHeight;
+	s = jpSubText;
+	for ( i = 0; i < showLines; i++ ) {
+		char line[512];
+		int l = 0, w;
+		while ( s[l] && s[l] != '\n' && l < (int)sizeof( line ) - 1 ) {
+			line[l] = s[l];
+			l++;
+		}
+		line[l] = '\0';
+		w = Text_Width( line, 0, scale, 0 );
+		Text_Paint( ( SCREEN_WIDTH - w ) / 2, y + lineHeight, 0, scale,
+		               color, line, 0, 0, ITEM_TEXTSTYLE_SHADOWEDMORE );
+		y += lineHeight;
+		s += l;
+		if ( *s == '\n' ) {
+			s++;
+		}
 	}
 }
 
@@ -738,6 +1025,9 @@ void _UI_Refresh( int realtime ) {
 		// refresh find player list
 		UI_BuildFindPlayerList( qfalse );
 	}
+	// Japanese subtitles + debug: every frame, even with no menu
+	// (briefing / cutscene screens may have Menu_Count() == 0)
+	UI_JPSubtitle_Draw();
 
 	// draw cursor
 	UI_SetColor( NULL );
@@ -7473,6 +7763,8 @@ vmCvar_t ui_server16;
 
 vmCvar_t ui_cdkeychecked;
 vmCvar_t ui_smallFont;
+vmCvar_t ui_jpSubtitles;
+vmCvar_t ui_jpSubDebug;
 vmCvar_t ui_bigFont;
 
 vmCvar_t ui_selectedPlayer;
@@ -7523,6 +7815,8 @@ vmCvar_t ui_limboMode;
 
 cvarTable_t cvarTable[] = {
 	{ &ui_ffa_fraglimit, "ui_ffa_fraglimit", "20", CVAR_ARCHIVE },
+	{ &ui_jpSubtitles, "cg_jpSubtitles", "1", CVAR_ARCHIVE },
+	{ &ui_jpSubDebug, "cg_jpSubDebug", "0", 0 },
 	{ &ui_ffa_timelimit, "ui_ffa_timelimit", "0", CVAR_ARCHIVE },
 
 	{ &ui_tourney_fraglimit, "ui_tourney_fraglimit", "0", CVAR_ARCHIVE },

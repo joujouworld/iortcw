@@ -183,16 +183,19 @@ int     trap_CM_MarkFragments( int numPoints, const vec3_t *points,
 }
 
 void    trap_S_StartSound( vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfx ) {
+	CG_JPSubtitle_OnStartSound( sfx );
 	syscall( CG_S_STARTSOUND, origin, entityNum, entchannel, sfx );
 }
 
 //----(SA)	added
 void    trap_S_StartSoundEx( vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfx, int flags ) {
+	CG_JPSubtitle_OnStartSound( sfx );
 	syscall( CG_S_STARTSOUNDEX, origin, entityNum, entchannel, sfx, flags );
 }
 //----(SA)	end
 
 void    trap_S_StartLocalSound( sfxHandle_t sfx, int channelNum ) {
+	CG_JPSubtitle_OnStartSound( sfx );
 	syscall( CG_S_STARTLOCALSOUND, sfx, channelNum );
 }
 
@@ -234,11 +237,15 @@ void    trap_S_Respatialize( int entityNum, const vec3_t origin, vec3_t axis[3],
 }
 
 sfxHandle_t trap_S_RegisterSound( const char *sample ) {
+	sfxHandle_t handle;
 	CG_DrawInformation();
-	return syscall( CG_S_REGISTERSOUND, sample );
+	handle = syscall( CG_S_REGISTERSOUND, sample );
+	CG_JPSubtitle_OnRegisterSound( handle, sample );
+	return handle;
 }
 
 void    trap_S_StartBackgroundTrack( const char *intro, const char *loop, int fadeupTime ) {
+	CG_JPSubtitle_OnStartStreaming( intro );
 	syscall( CG_S_STARTBACKGROUNDTRACK, intro, loop, fadeupTime );
 }
 
@@ -253,6 +260,7 @@ void    trap_S_FadeAllSound( float targetvol, int time ) {
 //----(SA)	end
 
 void    trap_S_StartStreamingSound( const char *intro, const char *loop, int entnum, int channel, int attenuation ) {
+	CG_JPSubtitle_OnStartStreaming( intro );
 	syscall( CG_S_STARTSTREAMINGSOUND, intro, loop, entnum, channel, attenuation );
 }
 

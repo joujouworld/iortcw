@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // Ridah, cg_sound.c - parsing and use of sound script files
 
 #include "cg_local.h"
+#include "../ui/ui_shared.h"
 
 
 // we have to define these static lists, since we can't alloc memory within the cgame
@@ -450,4 +451,369 @@ void CG_SoundInit( void ) {
 		CG_Printf(  "done.\n" );
 	}
 
+}
+
+/*
+===========================================================================
+Japanese subtitles (from higesho's subtitle table, converted on the
+user's PC by convert_jp.ps1 into text/jpsubtitles.dat inside sp_pak9.pk3;
+no translation data is shipped with this engine)
+
+File format (same layout as the original table, strings in UTF-8):
+  u32 count
+  count records of { u32 hash, u32 offset, u32 duration_ms }
+  NUL-terminated subtitle strings (lines separated by '\n')
+hash is FNV-1a 32 over the sound name, lowercased, '\\' -> '/'.
+Records are sorted by hash.
+===========================================================================
+*/
+
+#define JP_SUB_MAX_DATA   ( 256 * 1024 )
+#define JP_SUB_MAX_SFX    4096
+
+static byte jpSubData[JP_SUB_MAX_DATA];
+static int jpSubCount = 0;
+static qboolean jpSubLoaded = qfalse;
+static unsigned int jpSubSfxHash[JP_SUB_MAX_SFX];
+static char jpSubSfxName[JP_SUB_MAX_SFX][64];
+static char jpSubLastName[128] = "(none)";
+static int jpSubLastHit = 0;
+static int jpSubLookups = 0;
+static int jpSubHits = 0;
+
+static const char *jpSubText = NULL;
+static int jpSubStartMs = 0;
+static int jpSubDurationMs = 0;
+static unsigned int jpSubCurrentHash = 0;
+
+static unsigned int CG_JPSubRead32( const byte *p ) {
+	return (unsigned int)p[0] | ( (unsigned int)p[1] << 8 ) |
+	       ( (unsigned int)p[2] << 16 ) | ( (unsigned int)p[3] << 24 );
+}
+
+static unsigned int CG_JPSubHash( const char *name ) {
+	unsigned int hash = 0x811c9dc5u;
+	const unsigned char *s = (const unsigned char *)name;
+	while ( *s ) {
+		unsigned char c = *s++;
+		if ( c == '\\' ) {
+			c = '/';
+		} else if ( c >= 'A' && c <= 'Z' ) {
+			c += 'a' - 'A';
+		}
+		hash = ( hash ^ c ) * 0x01000193u;
+	}
+	return hash;
+}
+
+static void CG_JPSubLoad( void ) {
+	fileHandle_t f;
+	int len, i;
+
+	jpSubLoaded = qtrue;
+	jpSubCount = 0;
+
+	len = trap_FS_FOpenFile( "text/jpsubtitles.dat", &f, FS_READ );
+	if ( len <= 4 || len > JP_SUB_MAX_DATA ) {
+		if ( len > 0 ) {
+			trap_FS_FCloseFile( f );
+		}
+		return;
+	}
+	trap_FS_Read( jpSubData, len, f );
+	trap_FS_FCloseFile( f );
+
+	jpSubCount = (int)CG_JPSubRead32( jpSubData );
+	if ( jpSubCount <= 0 || 4 + jpSubCount * 12 > len ) {
+		jpSubCount = 0;
+		return;
+	}
+	/* validate offsets */
+	for ( i = 0; i < jpSubCount; i++ ) {
+		const byte *rec = jpSubData + 4 + i * 12;
+		unsigned int off = CG_JPSubRead32( rec + 4 );
+		if ( off >= (unsigned int)len ) {
+			jpSubCount = 0;
+			return;
+		}
+	}
+}
+
+static qboolean CG_JPSubLookup( unsigned int hash ) {
+	int lo, hi;
+
+	if ( !jpSubLoaded ) {
+		CG_JPSubLoad();
+	}
+	if ( !jpSubCount ) {
+		return qfalse;
+	}
+	lo = 0;
+	hi = jpSubCount - 1;
+	while ( lo <= hi ) {
+		int mid = ( lo + hi ) / 2;
+		const byte *rec = jpSubData + 4 + mid * 12;
+		unsigned int h = CG_JPSubRead32( rec );
+		if ( h == hash ) {
+			int now = trap_Milliseconds();
+			/* ignore immediate retrigger of the same line */
+			if ( hash == jpSubCurrentHash && jpSubText &&
+			     now - jpSubStartMs < 500 ) {
+				return qtrue;
+			}
+			jpSubText = (const char *)( jpSubData + CG_JPSubRead32( rec + 4 ) );
+			jpSubDurationMs = (int)CG_JPSubRead32( rec + 8 );
+			if ( jpSubDurationMs < 1000 ) {
+				jpSubDurationMs = 1000;
+			}
+			jpSubStartMs = now;
+			jpSubCurrentHash = hash;
+			return qtrue;
+		} else if ( h < hash ) {
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return qfalse;
+}
+
+/* try the name as-is, then common variants, in case the registered
+   name differs from the name the table was built with */
+static void CG_JPSubLookupName( const char *name ) {
+	char buf[MAX_QPATH];
+	int len;
+
+	if ( !name || !name[0] || !cg_jpSubtitles.integer ) {
+		return;
+	}
+	if ( CG_JPSubLookup( CG_JPSubHash( name ) ) ) {
+		return;
+	}
+	len = strlen( name );
+	if ( len > 4 && !Q_stricmp( name + len - 4, ".wav" ) ) {
+		Q_strncpyz( buf, name, sizeof( buf ) );
+		buf[len - 4] = '\0';
+		if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+			return;
+		}
+	} else if ( len + 5 < (int)sizeof( buf ) ) {
+		Com_sprintf( buf, sizeof( buf ), "%s.wav", name );
+		if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+			return;
+		}
+	}
+	if ( !Q_stricmpn( name, "sound/", 6 ) ) {
+		if ( CG_JPSubLookup( CG_JPSubHash( name + 6 ) ) ) {
+			return;
+		}
+		/* sound/xxx without .wav, and with .wav */
+		Q_strncpyz( buf, name + 6, sizeof( buf ) );
+		len = strlen( buf );
+		if ( len > 4 && !Q_stricmp( buf + len - 4, ".wav" ) ) {
+			buf[len - 4] = '\0';
+			if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+				return;
+			}
+		} else if ( len + 5 < (int)sizeof( buf ) ) {
+			Com_sprintf( buf, sizeof( buf ), "%s.wav", name + 6 );
+			if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+				return;
+			}
+		}
+	} else {
+		/* try adding sound/ prefix, with and without .wav */
+		Com_sprintf( buf, sizeof( buf ), "sound/%s", name );
+		if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+			return;
+		}
+		len = strlen( buf );
+		if ( len > 4 && !Q_stricmp( buf + len - 4, ".wav" ) ) {
+			buf[len - 4] = '\0';
+			if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+				return;
+			}
+		} else if ( len + 5 < (int)sizeof( buf ) ) {
+			Com_sprintf( buf, sizeof( buf ), "sound/%s.wav", name );
+			if ( CG_JPSubLookup( CG_JPSubHash( buf ) ) ) {
+				return;
+			}
+		}
+	}
+	/* basename only */
+	{
+		const char *base = strrchr( name, '/' );
+		if ( base && base[1] ) {
+			if ( CG_JPSubLookup( CG_JPSubHash( base + 1 ) ) ) {
+				return;
+			}
+			Q_strncpyz( buf, base + 1, sizeof( buf ) );
+			len = strlen( buf );
+			if ( len > 4 && !Q_stricmp( buf + len - 4, ".wav" ) ) {
+				buf[len - 4] = '\0';
+				CG_JPSubLookup( CG_JPSubHash( buf ) );
+			}
+		}
+	}
+}
+
+void CG_JPSubtitle_OnRegisterSound( int handle, const char *name ) {
+	if ( handle > 0 && handle < JP_SUB_MAX_SFX && name ) {
+		jpSubSfxHash[handle] = CG_JPSubHash( name );
+		Q_strncpyz( jpSubSfxName[handle], name, sizeof( jpSubSfxName[handle] ) );
+	}
+}
+
+void CG_JPSubtitle_OnStartSound( int handle ) {
+	const char *before;
+	if ( !cg_jpSubtitles.integer ) {
+		return;
+	}
+	if ( handle > 0 && handle < JP_SUB_MAX_SFX && jpSubSfxName[handle][0] ) {
+		before = jpSubText;
+		jpSubLookups++;
+		Q_strncpyz( jpSubLastName, jpSubSfxName[handle], sizeof( jpSubLastName ) );
+		CG_JPSubLookupName( jpSubSfxName[handle] );
+		jpSubLastHit = ( jpSubText && jpSubText != before ) ||
+		               ( jpSubText && trap_Milliseconds() - jpSubStartMs < 100 );
+		if ( jpSubLastHit ) {
+			jpSubHits++;
+		}
+	} else if ( handle > 0 && handle < JP_SUB_MAX_SFX && jpSubSfxHash[handle] ) {
+		CG_JPSubLookup( jpSubSfxHash[handle] );
+	}
+}
+
+void CG_JPSubtitle_OnStartStreaming( const char *name ) {
+	const char *before = jpSubText;
+	if ( name && name[0] ) {
+		jpSubLookups++;
+		Q_strncpyz( jpSubLastName, name, sizeof( jpSubLastName ) );
+	}
+	CG_JPSubLookupName( name );
+	jpSubLastHit = ( jpSubText && jpSubText != before );
+	if ( jpSubLastHit ) {
+		jpSubHits++;
+	}
+}
+
+void CG_JPSubtitle_Draw( void ) {
+	return; /* exe-side subtitle draw (cl_scrn.c) handles all states incl. cinematic */
+	int now, elapsed, totalLines, showLines, i;
+	const char *s;
+	float scale, lineHeight, y;
+	vec4_t color = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	if ( !jpSubLoaded ) {
+		CG_JPSubLoad();
+	}
+	if ( cg_jpSubDebug.integer ) {
+		char dbg[256];
+		vec4_t dbgColor = { 1.0f, 1.0f, 0.0f, 1.0f };
+		vec4_t dbgBg = { 0.0f, 0.0f, 0.0f, 0.7f };
+		Com_sprintf( dbg, sizeof( dbg ),
+			"JPSub count=%i lookups=%i hits=%i lastHit=%i cam=%i last=%s",
+			jpSubCount, jpSubLookups, jpSubHits, jpSubLastHit,
+			cg.cameraMode, jpSubLastName );
+		CG_SetScreenPlacement( PLACE_LEFT, PLACE_TOP );
+		CG_FillRect( 0, 0, 640, 26, dbgBg );
+		CG_Text_Paint( 8, 20, 0, 0.22f, dbgColor, dbg, 0, 0,
+		               ITEM_TEXTSTYLE_SHADOWEDMORE );
+		CG_SetScreenPlacement( PLACE_CENTER, PLACE_CENTER );
+	}
+	if ( !jpSubText || !cg_jpSubtitles.integer ) {
+		return;
+	}
+	now = trap_Milliseconds();
+	elapsed = now - jpSubStartMs;
+	if ( elapsed < 0 || elapsed > jpSubDurationMs + 400 ) {
+		jpSubText = NULL;
+		jpSubCurrentHash = 0;
+		return;
+	}
+
+	/* count lines; reveal them progressively over the duration,
+	   weighted by line length (same idea as the original patch) */
+	totalLines = 1;
+	for ( s = jpSubText; *s; s++ ) {
+		if ( *s == '\n' ) {
+			totalLines++;
+		}
+	}
+	showLines = totalLines;
+	if ( totalLines > 1 && elapsed < jpSubDurationMs ) {
+		int totalChars = 0, acc = 0;
+		for ( s = jpSubText; *s; s++ ) {
+			if ( *s != '\n' ) {
+				totalChars++;
+			}
+		}
+		showLines = 1;
+		s = jpSubText;
+		for ( i = 0; i < totalLines - 1; i++ ) {
+			int lineChars = 0;
+			while ( *s && *s != '\n' ) {
+				lineChars++;
+				s++;
+			}
+			if ( *s == '\n' ) {
+				s++;
+			}
+			acc += lineChars;
+			if ( totalChars > 0 &&
+			     elapsed * totalChars >= jpSubDurationMs * acc ) {
+				showLines = i + 2;
+			} else {
+				break;
+			}
+		}
+	}
+
+	scale = 0.32f;
+	/* shrink to fit the widest line */
+	s = jpSubText;
+	for ( i = 0; i < showLines; i++ ) {
+		char line[512];
+		int l = 0, w;
+		while ( s[l] && s[l] != '\n' && l < (int)sizeof( line ) - 1 ) {
+			line[l] = s[l];
+			l++;
+		}
+		line[l] = '\0';
+		w = CG_Text_Width( line, 0, scale, 0 );
+		if ( w > 600 ) {
+			scale *= 600.0f / w;
+		}
+		s += l;
+		if ( *s == '\n' ) {
+			s++;
+		}
+	}
+	lineHeight = CG_Text_Width( "\xe3\x81\x82", 0, scale, 0 ) * 1.3f;
+	if ( lineHeight < 10 ) {
+		lineHeight = 10;
+	}
+
+	CG_SetScreenPlacement( PLACE_CENTER,
+		cg_fixedAspect.integer ? PLACE_BOTTOM : PLACE_CENTER );
+	y = 462 - showLines * lineHeight;
+	s = jpSubText;
+	for ( i = 0; i < showLines; i++ ) {
+		char line[512];
+		int l = 0, w;
+		while ( s[l] && s[l] != '\n' && l < (int)sizeof( line ) - 1 ) {
+			line[l] = s[l];
+			l++;
+		}
+		line[l] = '\0';
+		w = CG_Text_Width( line, 0, scale, 0 );
+		CG_Text_Paint( ( SCREEN_WIDTH - w ) / 2, y + lineHeight, 0, scale,
+		               color, line, 0, 0, ITEM_TEXTSTYLE_SHADOWEDMORE );
+		y += lineHeight;
+		s += l;
+		if ( *s == '\n' ) {
+			s++;
+		}
+	}
+	CG_SetScreenPlacement( PLACE_CENTER, PLACE_CENTER );
 }

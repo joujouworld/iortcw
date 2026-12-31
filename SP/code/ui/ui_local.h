@@ -96,6 +96,12 @@ extern vmCvar_t ui_server15;
 extern vmCvar_t ui_server16;
 
 extern vmCvar_t ui_smallFont;
+extern vmCvar_t ui_jpSubtitles;
+extern vmCvar_t ui_jpSubDebug;
+void UI_JPSubtitle_OnRegisterSound( int handle, const char *name );
+void UI_JPSubtitle_OnStartSound( int handle );
+void UI_JPSubtitle_OnStartStreaming( const char *name );
+void UI_JPSubtitle_Draw( void );
 extern vmCvar_t ui_bigFont;
 extern vmCvar_t ui_cdkey;
 extern vmCvar_t ui_cdkeychecked;

@@ -206,7 +206,7 @@ void CG_Text_Paint( float x, float y, int font, float scale, vec4_t color, const
 				int bytes, idx;
 				float jpSize = fnt->glyphs['M'].pitch;
 				static qhandle_t jpShader = 0;
-				if ( !jpShader ) jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" );
+				jpShader = trap_R_RegisterShaderNoMip( "jpfont/p0" ); /* re-register: handle invalid after map change */
 				idx = JP_GlyphIndex( JP_DecodeUtf8( s, &bytes ) );
 				if ( idx >= 0 ) {
 					float cs = 48.0f / 2048.0f;
